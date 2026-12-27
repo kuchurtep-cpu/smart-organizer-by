@@ -1,0 +1,1149 @@
+/* Умный день · SmartLife BY — интерфейс и состояние (Vanilla JS, без сборки).
+ * Зависит от core.js (SLA_CORE), products.js (SLA_PRODUCTS), parser.js (SLA_PARSER). */
+(function () {
+  'use strict';
+  var C = window.SLA_CORE, P = window.SLA_PRODUCTS, PARSER = window.SLA_PARSER;
+  var LS_KEY = 'smartlife_by_v1';
+  var PRODUCTS = P.products;
+  var PRODUCT_BY_NAME = {}, PRODUCT_BY_ID = {};
+  PRODUCTS.forEach(function (p) { PRODUCT_BY_NAME[p.name.toLowerCase()] = p; PRODUCT_BY_ID[p.id] = p; });
+
+  var state = null, ui = null, pending = null, modalState = null;
+
+  /* ================= Состояние ================= */
+  function freshState() {
+    return {
+      version: 1, profile: Object.assign({}, C.DEFAULT_PROFILE),
+      tasks: [], shopping: [], meals: [], expenses: [], weights: [], priceHistory: [],
+      settings: { backendUrl: 'http://localhost:8000', aiEnabled: true, apiToken: '' }
+    };
+  }
+  function loadState() {
+    var base = freshState();
+    try {
+      var raw = localStorage.getItem(LS_KEY);
+      if (!raw) return base;
+      var s = JSON.parse(raw);
+      if (!s || typeof s !== 'object') return base;
+      base.profile = Object.assign(base.profile, s.profile || {});
+      base.settings = Object.assign(base.settings, s.settings || {});
+      ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory'].forEach(function (k) {
+        if (Array.isArray(s[k])) base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; });
+      });
+      return base;
+    } catch (e) { return base; }
+  }
+  function save() {
+    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
+    catch (e) { toast('Не удалось сохранить: хранилище браузера переполнено или недоступно', 'err', 6000); }
+  }
+  function todayKey() { return C.dateKey(new Date()); }
+  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function esc(s) {
+    return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function cap(s) { s = String(s || ''); return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+  function toast(msg, kind, ms) {
+    var box = $('#toasts'); if (!box) return;
+    var el = document.createElement('div');
+    el.className = 'toast' + (kind ? ' toast--' + kind : '');
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, ms || 4200);
+  }
+  function barHtml(pct, cls, small) {
+    var w = Math.max(0, Math.min(100, pct || 0));
+    var over = (pct || 0) > 100 && cls !== 'bar--micro' ? ' bar--over' : '';
+    return '<div class="bar ' + (small ? 'bar--sm ' : '') + (cls || '') + over + '"><i style="width:' + w.toFixed(1) + '%"></i></div>';
+  }
+  function microFull(pct) { return pct >= 100 ? ' bar--full' : ''; }
+  var MICRO_UNITS = { fib: 'г', C: 'мг', D: 'мкг', B12: 'мкг', Fe: 'мг', Ca: 'мг', Mg: 'мг', K: 'мг', Zn: 'мг', Fol: 'мкг', A: 'мкг', RAE: '', E: 'мг', B1: 'мг', B2: 'мг', B6: 'мг', PP: 'мг' };
+  function microVal(k, v) { return C.fmtNum(v, (k === 'D' || k === 'B12' || k === 'Fol' || k === 'A') ? 1 : (v < 10 ? 1 : 0)); }
+
+  /* ================= Дашборд ================= */
+  function renderDashboard() {
+    var box = $('#dashboard'); if (!box) return;
+    var now = new Date(), tk = todayKey();
+    var t = C.sumMeals(state.meals, tk), norms = C.calcNutrition(state.profile);
+    var spent = C.sumExpenses(state.expenses, tk), limit = C.dailyBudgetKop(state.profile, now);
+    var mk = C.monthStats(state.expenses, state.profile, C.monthKey(now));
+    var activeTasks = state.tasks.filter(function (x) { return !x.done; }).length;
+    var doneToday = state.tasks.filter(function (x) { return x.done && x.doneAt && C.dateKey(x.doneAt) === tk; }).length;
+    var shopSum = state.shopping.reduce(function (a, x) { return a + (x.estKop || 0); }, 0);
+
+    var html = '';
+    // 1. Бюджет
+    html += '<div class="dash-card">';
+    html += '<div class="dash-title"><span>Бюджет сегодня</span><span>💳</span></div>';
+    if (limit > 0) {
+      var pctB = spent / limit * 100, leftB = limit - spent;
+      html += '<div class="dash-big">' + C.fmtBYN(spent) + ' <small>из ' + C.fmtBYN(limit) + '</small></div>';
+      html += barHtml(pctB, 'bar--budget');
+      html += '<div class="dash-sub">' + (leftB >= 0 ? 'Осталось ' + C.fmtBYN(leftB) : 'Перерасход ' + C.fmtBYN(-leftB)) + '</div>';
+      if (mk.budget > 0) html += '<div class="dash-sub">В месяце: ' + C.fmtBYN(mk.spent) + ' из ' + C.fmtBYN(mk.budget) + '</div>';
+    } else {
+      html += '<div class="dash-big">— <small>лимит не задан</small></div>';
+      html += '<div class="dash-sub">Потрачено сегодня: ' + C.fmtBYN(spent) + '. <button class="link-btn" type="button" data-action="goto" data-tab="finance">Задать бюджет</button></div>';
+    }
+    html += '</div>';
+
+    // 2. Калории и БЖУ
+    var pctK = norms.kcal > 0 ? t.kcal / norms.kcal * 100 : 0, leftK = norms.kcal - t.kcal;
+    html += '<div class="dash-card">';
+    html += '<div class="dash-title"><span>Калории</span><span>🔥</span></div>';
+    html += '<div class="dash-big">' + Math.round(t.kcal) + ' <small>из ' + norms.kcal + ' ккал</small></div>';
+    html += barHtml(pctK, 'bar--kcal');
+    html += '<div class="dash-sub">' + (leftK >= 0 ? 'Осталось ' + Math.round(leftK) + ' ккал' : 'Выше нормы на ' + Math.round(-leftK) + ' ккал') + '</div>';
+    [['p', 'protein', 'Белки', 'bar--p'], ['f', 'fat', 'Жиры', 'bar--f'], ['c', 'carbs', 'Углеводы', 'bar--c']].forEach(function (m) {
+      var val = t[m[0]], tgt = norms[m[1]] || 0, pct = tgt > 0 ? val / tgt * 100 : 0;
+      html += '<div class="macro-row"><b>' + m[2] + '</b>' + barHtml(pct, m[3], true) + '<span>' + C.fmtNum(val, 0) + ' / ' + Math.round(tgt) + ' г</span></div>';
+    });
+    html += '</div>';
+
+    // 3. Витамины и минералы
+    html += '<div class="dash-card">';
+    html += '<div class="dash-title"><span>Витамины и минералы</span><span>🥦</span></div>';
+    ['C', 'D', 'B12', 'Fe'].forEach(function (k) {
+      var val = t[k] || 0, norm = norms.norms[k], pct = norm > 0 ? val / norm * 100 : 0;
+      var label = k === 'Fe' ? 'Железо' : (k === 'C' ? 'Витамин C' : k === 'D' ? 'Витамин D' : 'Витамин B12');
+      html += '<div class="micro-row"><span>' + label + '</span>' + barHtml(pct, 'bar--micro' + microFull(pct), true) + '<span>' + microVal(k, val) + ' / ' + norm + ' ' + MICRO_UNITS[k] + '</span></div>';
+    });
+    html += '<div class="dash-sub">Ориентировочно, по данным дневника за сегодня</div></div>';
+
+    // 4. Дела и покупки
+    html += '<div class="dash-card">';
+    html += '<div class="dash-title"><span>Дела и покупки</span><span>🗂️</span></div>';
+    html += '<div class="dash-list">';
+    html += '<div><span>Активных дел</span><b>' + activeTasks + '</b></div>';
+    html += '<div><span>Выполнено сегодня</span><b>' + doneToday + '</b></div>';
+    html += '<div><span>В списке покупок</span><b>' + (state.shopping.length ? state.shopping.length + ' на ~' + C.fmtBYN(shopSum) : 'пусто') + '</b></div>';
+    html += '<div><span>Расходов сегодня</span><b>' + state.expenses.filter(function (e) { return C.dateKey(e.at) === tk; }).length + '</b></div>';
+    html += '</div>';
+    html += '<div class="dash-sub">' + (t.kcal > norms.kcal ? 'Калории выше цели — добавьте прогулку или овощи в следующий приём.' : (t.protein < norms.protein * 0.6 && t.kcal > 0 ? 'Белка пока маловато: творог, яйца, курица, рыба.' : 'Планируйте день с утра — так проще держать баланс.')) + '</div>';
+    html += '</div>';
+    box.innerHTML = html;
+  }
+
+  /* ================= Сегодня ================= */
+  function sortTasks(list) {
+    var now = Date.now();
+    return list.slice().sort(function (a, b) {
+      var ao = a.reminderAt && new Date(a.reminderAt).getTime() < now ? 0 : 1, bo = b.reminderAt && new Date(b.reminderAt).getTime() < now ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      var at = a.reminderAt ? new Date(a.reminderAt).getTime() : Infinity, bt = b.reminderAt ? new Date(b.reminderAt).getTime() : Infinity;
+      if (at !== bt) return at - bt;
+      return (a.createdAt || '').localeCompare(b.createdAt || '');
+    });
+  }
+  function taskRow(t) {
+    var now = Date.now(), overdue = t.reminderAt && new Date(t.reminderAt).getTime() < now && !t.done;
+    var h = '<div class="row' + (t.done ? ' is-done' : '') + (overdue ? ' is-overdue' : '') + '">';
+    h += '<button class="check" type="button" data-action="toggle-task" data-id="' + esc(t.id) + '" aria-label="' + (t.done ? 'Вернуть в активные' : 'Отметить выполненным') + '" title="' + (t.done ? 'Вернуть' : 'Выполнено') + '">✓</button>';
+    h += '<div class="row-main"><div class="row-title">' + esc(t.title) + '</div>';
+    var sub = [];
+    if (t.store) sub.push('Магазин: ' + esc(t.store));
+    if (t.source === 'ai') sub.push('ИИ');
+    if (sub.length) h += '<div class="row-sub">' + sub.join(' · ') + '</div>';
+    h += '</div>';
+    if (t.reminderAt) h += '<span class="row-time' + (overdue ? ' is-overdue' : '') + '">' + (overdue ? 'просрочено · ' : '') + esc(C.fmtDateTimeRu(t.reminderAt)) + '</span>';
+    else h += '<span class="row-sub">без времени</span>';
+    h += '<button class="x-btn" type="button" data-action="del-task" data-id="' + esc(t.id) + '" aria-label="Удалить дело" title="Удалить">✕</button>';
+    h += '</div>';
+    return h;
+  }
+  function renderToday() {
+    var now = new Date(), tk = todayKey();
+    var active = sortTasks(state.tasks.filter(function (t) { return !t.done; }));
+    var done = state.tasks.filter(function (t) { return t.done && (!t.doneAt || C.dateKey(t.doneAt) === tk); }).sort(function (a, b) { return String(b.doneAt || '').localeCompare(String(a.doneAt || '')); }).slice(0, 8);
+    var list = $('#task-list'); if (!list) return;
+    if (!active.length && !done.length) {
+      list.innerHTML = '<div class="empty">Пока нет дел. Добавьте дело ниже или напишите: «Напомни в 18:30 купить хлеб в Копеечке».</div>';
+    } else {
+      list.innerHTML = (active.length ? active.map(taskRow).join('') : '<div class="empty">Все активные дела выполнены 🎉</div>') +
+        (done.length ? '<div class="row-sub" style="padding:6px 4px 0">Выполнено сегодня</div>' + done.map(taskRow).join('') : '');
+    }
+    var cnt = $('#today-count'); if (cnt) cnt.textContent = 'активных: ' + active.length;
+
+    // Сводка дня
+    var totals = C.sumMeals(state.meals, tk), norms = C.calcNutrition(state.profile);
+    var spent = C.sumExpenses(state.expenses, tk), limit = C.dailyBudgetKop(state.profile, now);
+    var doneToday = state.tasks.filter(function (t) { return t.done && t.doneAt && C.dateKey(t.doneAt) === tk; }).length;
+    var lastW = state.weights.length ? state.weights[state.weights.length - 1] : null;
+    var summary = '';
+    summary += '<div class="dash-list">';
+    summary += '<div><span>Съедено</span><b>' + Math.round(totals.kcal) + ' из ' + norms.kcal + ' ккал' + (totals.kcal > 0 ? ' (' + Math.round(totals.kcal / norms.kcal * 100) + '%)' : '') + '</b></div>';
+    summary += '<div><span>Белок</span><b>' + C.fmtNum(totals.p, 0) + ' из ' + norms.protein + ' г</b></div>';
+    summary += '<div><span>Потрачено сегодня</span><b>' + C.fmtBYN(spent) + (limit > 0 ? ' из ' + C.fmtBYN(limit) : ' (лимит не задан)') + '</b></div>';
+    summary += '<div><span>Дела</span><b>' + active.length + ' активных · ' + doneToday + ' выполнено сегодня</b></div>';
+    summary += '<div><span>Вес</span><b>' + (lastW ? C.fmtNum(lastW.kg, 1) + ' кг' : 'не записан') + '</b></div>';
+    summary += '</div>';
+    var sumBox = $('#day-summary'); if (sumBox) sumBox.innerHTML = summary;
+    var sd = $('#summary-date'); if (sd) sd.textContent = C.fmtDateRu(now) + ', ' + C.timeHM(now);
+
+    var wh = $('#weight-history'); if (wh) {
+      if (!state.weights.length) wh.textContent = 'История веса пуста. Записывайте 1–2 раза в неделю, чтобы видеть тренд.';
+      else wh.innerHTML = 'Последние записи: ' + state.weights.slice(-4).reverse().map(function (w) { return esc(C.fmtNum(w.kg, 1)) + ' кг (' + esc(C.fmtDateRu(w.at)) + ')'; }).join(' · ');
+    }
+  }
+  function addTaskFromForm(e) {
+    e.preventDefault();
+    var titleEl = $('#task-title'), timeEl = $('#task-time');
+    var title = titleEl.value.trim(); if (!title) { titleEl.focus(); return; }
+    var reminderAt = null;
+    if (timeEl.value) { var d = new Date(timeEl.value); if (!isNaN(d.getTime())) reminderAt = d.toISOString(); }
+    state.tasks.push({ id: uid(), title: title, done: false, reminderAt: reminderAt, createdAt: new Date().toISOString(), source: 'manual' });
+    titleEl.value = ''; timeEl.value = '';
+    save(); renderAll(); toast('Дело добавлено' + (reminderAt ? ', напоминание: ' + C.fmtDateTimeRu(reminderAt) : ''), 'ok');
+  }
+  function toggleTask(id) {
+    var t = state.tasks.filter(function (x) { return x.id === id; })[0]; if (!t) return;
+    t.done = !t.done; t.doneAt = t.done ? new Date().toISOString() : null;
+    save(); renderAll();
+  }
+  function delTask(id) {
+    state.tasks = state.tasks.filter(function (x) { return x.id !== id; });
+    save(); renderAll(); toast('Дело удалено');
+  }
+  function saveWeight() {
+    var el = $('#weight-input'), kg = parseFloat(String(el.value).replace(',', '.'));
+    if (!isFinite(kg) || kg < 30 || kg > 300) { toast('Укажите вес от 30 до 300 кг', 'warn'); el.focus(); return; }
+    var now = new Date();
+    state.weights.push({ at: now.toISOString(), kg: kg });
+    if (state.weights.length > 400) state.weights = state.weights.slice(-400);
+    state.profile.weight = C.round(kg, 1);
+    var pfw = $('#pf-weight'); if (pfw) pfw.value = C.round(kg, 1);
+    el.value = '';
+    save(); renderAll(); renderSettingsPreview(); toast('Вес ' + C.fmtNum(kg, 1) + ' кг записан, нормы пересчитаны', 'ok');
+  }
+
+  /* ================= Покупки ================= */
+  function priceKey(title) { return String(title || '').toLowerCase().replace(/ё/g, 'е').replace(/[^а-яa-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim(); }
+  function lastPriceKop(title) {
+    var key = priceKey(title); if (!key) return 0;
+    for (var i = state.priceHistory.length - 1; i >= 0; i--) { var h = state.priceHistory[i]; if (h.key === key) return h.kop || 0; }
+    for (var j = state.priceHistory.length - 1; j >= 0; j--) {
+      var hj = state.priceHistory[j];
+      if (hj.key && key.length >= 4 && hj.key.length >= 4 && (hj.key.indexOf(key) === 0 || key.indexOf(hj.key) === 0)) return hj.kop || 0;
+    }
+    return 0;
+  }
+  function recordPrice(name, store, kop) {
+    var key = priceKey(name); if (!key || !(kop > 0)) return;
+    state.priceHistory.push({ key: key, name: String(name).trim(), store: store || 'Другой', kop: kop, at: new Date().toISOString() });
+    if (state.priceHistory.length > 400) state.priceHistory = state.priceHistory.slice(-400);
+  }
+  function storeOptions(selected, withEmpty) {
+    var h = withEmpty ? '<option value="">Магазин не выбран</option>' : '';
+    C.STORES.forEach(function (s) { h += '<option value="' + esc(s) + '"' + (s === selected ? ' selected' : '') + '>' + esc(s) + '</option>'; });
+    return h;
+  }
+  function renderShopping() {
+    var badge = $('#badge-shopping');
+    if (badge) { badge.hidden = !state.shopping.length; badge.textContent = state.shopping.length; }
+    var list = $('#shop-list'); if (!list) return;
+    if (!state.shopping.length) {
+      list.innerHTML = '<div class="empty">Список пуст. Добавьте товары формой выше или напишите: «Добавь в покупки молоко 2 л, хлеб и яйца 10 шт».</div>';
+    } else {
+      var groups = {}, order = [];
+      state.shopping.forEach(function (it) {
+        var g = it.store || 'Без магазина';
+        if (!groups[g]) { groups[g] = []; order.push(g); }
+        groups[g].push(it);
+      });
+      var storeIdx = function (g) { var i = C.STORES.indexOf(g); return i === -1 ? 99 : i; };
+      order.sort(function (a, b) { return storeIdx(a) - storeIdx(b); });
+      var html = '';
+      order.forEach(function (g) {
+        var items = groups[g], sub = items.reduce(function (a, x) { return a + (x.estKop || 0); }, 0);
+        html += '<div class="shop-group"><div class="shop-group-head"><span>' + esc(g) + '</span><span>~' + C.fmtBYN(sub) + '</span></div><div class="list">';
+        items.forEach(function (it) {
+          var priceTxt = it.estKop > 0 ? '~' + C.fmtBYN(it.estKop) : 'цена ?';
+          html += '<div class="row">';
+          html += '<button class="check" type="button" data-action="buy-shop" data-id="' + esc(it.id) + '" title="Куплено — записать расход" aria-label="Куплено: ' + esc(it.title) + '">✓</button>';
+          html += '<div class="row-main"><div class="row-title">' + esc(it.title) + '</div><div class="row-sub">' + esc(C.fmtNum(it.qty || 1, 2).replace(',00', '')) + ' ' + esc(it.unit || 'шт') + (it.estKop > 0 ? '' : ' · цена не указана') + '</div></div>';
+          html += '<span class="row-amount' + (it.estKop > 0 ? '' : ' muted') + '">' + priceTxt + '</span>';
+          html += '<button class="x-btn" type="button" data-action="del-shop" data-id="' + esc(it.id) + '" title="Удалить из списка" aria-label="Удалить">✕</button>';
+          html += '</div>';
+        });
+        html += '</div></div>';
+      });
+      list.innerHTML = html;
+    }
+    var total = state.shopping.reduce(function (a, x) { return a + (x.estKop || 0); }, 0);
+    var noPrice = state.shopping.filter(function (x) { return !(x.estKop > 0); }).length;
+    var pill = $('#shopping-total');
+    if (pill) pill.textContent = state.shopping.length ? state.shopping.length + ' шт · ' + (noPrice ? 'от ~' : '~') + C.fmtBYN(total) : 'пусто';
+
+    var sumBox = $('#shop-summary');
+    if (sumBox) {
+      var mb = C.monthBudgetKop(state.profile), mk = C.monthStats(state.expenses, state.profile, C.monthKey(new Date()));
+      var h = '<div class="sum-row"><span>Товаров в списке</span><b>' + state.shopping.length + '</b></div>';
+      h += '<div class="sum-row"><span>Оценено по ценам</span><b>' + (state.shopping.length - noPrice) + ' из ' + state.shopping.length + '</b></div>';
+      h += '<div class="sum-row"><span>Ориентировочно к оплате</span><b>' + C.fmtBYN(total) + (noPrice ? ' + ' + noPrice + ' без цены' : '') + '</b></div>';
+      if (mb > 0) {
+        var after = mb - mk.spent - total;
+        h += '<div class="sum-row"><span>Потрачено в месяце</span><b>' + C.fmtBYN(mk.spent) + ' из ' + C.fmtBYN(mb) + '</b></div>';
+        h += '<div class="sum-row sum-row--total"><span>' + (after >= 0 ? 'Останется от бюджета' : 'Не хватит до бюджета') + '</span><b style="color:' + (after >= 0 ? 'var(--ok)' : 'var(--danger)') + '">' + C.fmtBYN(Math.abs(after)) + '</b></div>';
+      } else if (state.shopping.length) {
+        h += '<div class="fin-note">Задайте месячный бюджет в настройках — покажем, как список впишется в него.</div>';
+      }
+      sumBox.innerHTML = h;
+    }
+
+    var ph = $('#price-history'); if (ph) {
+      var hist = state.priceHistory.slice(-10).reverse();
+      if (!hist.length) ph.innerHTML = '<div class="empty">Здесь появятся цены из ваших покупок — по ним приложение подсказывает ориентир для новых позиций списка.</div>';
+      else {
+        ph.innerHTML = '<div class="list">' + hist.map(function (x) {
+          return '<div class="row"><div class="row-main"><div class="row-title">' + esc(cap(x.name)) + '</div><div class="row-sub">' + esc(x.store || 'Другой') + ' · ' + esc(C.fmtDateRu(x.at)) + '</div></div><span class="row-amount">' + C.fmtBYN(x.kop) + '</span></div>';
+        }).join('') + '</div>';
+      }
+    }
+  }
+  function addShoppingFromForm(e) {
+    e.preventDefault();
+    var titleEl = $('#shop-title'), qtyEl = $('#shop-qty'), unitEl = $('#shop-unit'), storeEl = $('#shop-store'), priceEl = $('#shop-price');
+    var title = titleEl.value.trim(); if (!title) { titleEl.focus(); return; }
+    var qty = parseFloat(String(qtyEl.value).replace(',', '.')); if (!(qty > 0)) qty = 1;
+    var store = storeEl.value || '';
+    var priceStr = String(priceEl.value).trim();
+    var estKop = priceStr !== '' ? C.toKop(priceStr) : lastPriceKop(title);
+    state.shopping.push({ id: uid(), title: cap(title), qty: qty, unit: unitEl.value, store: store, estKop: estKop, createdAt: new Date().toISOString() });
+    titleEl.value = ''; qtyEl.value = '1'; priceEl.value = '';
+    save(); renderAll();
+    toast('В список: ' + cap(title) + (estKop > 0 ? ' (~' + C.fmtBYN(estKop) + ')' : ''), 'ok');
+    titleEl.focus();
+  }
+  function delShopping(id) {
+    state.shopping = state.shopping.filter(function (x) { return x.id !== id; });
+    save(); renderAll();
+  }
+  function openPurchase(id) {
+    var it = state.shopping.filter(function (x) { return x.id === id; })[0]; if (!it) return;
+    modalState = { type: 'purchase', id: id };
+    var card = $('#modal-card');
+    card.innerHTML = '<h3 id="modal-title">Куплено: ' + esc(it.title) + '</h3>' +
+      '<p class="muted">' + esc(C.fmtNum(it.qty || 1, 2).replace(',00', '')) + ' ' + esc(it.unit || 'шт') + (it.store ? ' · ' + esc(it.store) : '') + '</p>' +
+      '<div class="form-grid" style="grid-template-columns:1fr 1fr;margin-top:12px">' +
+      '<label>Сколько заплатили, BYN<input id="m-price" type="number" inputmode="decimal" min="0" step="0.01" value="' + (it.estKop > 0 ? C.kopToInput(it.estKop) : '') + '" placeholder="0,00"></label>' +
+      '<label>Магазин<select id="m-store">' + storeOptions(it.store || 'Другой', false) + '</select></label></div>' +
+      '<p class="note">Сумма автоматически станет расходом за сегодня, а цена запомнится для следующих списков. Оставьте поле пустым, чтобы убрать товар без расхода.</p>' +
+      '<div class="modal-actions"><button class="btn" type="button" data-action="modal-close">Отмена</button><button class="primary-btn" type="button" data-action="modal-confirm">Записать покупку</button></div>';
+    $('#modal').hidden = false;
+    var inp = $('#m-price'); if (inp) { inp.focus(); inp.select(); }
+  }
+  function confirmPurchase() {
+    if (!modalState || modalState.type !== 'purchase') return;
+    var it = state.shopping.filter(function (x) { return x.id === modalState.id; })[0];
+    var priceEl = $('#m-price'), storeEl = $('#m-store');
+    if (!it) { closeModal(); return; }
+    var store = (storeEl && storeEl.value) || it.store || 'Другой';
+    var priceStr = priceEl ? String(priceEl.value).trim() : '';
+    var kop = priceStr === '' ? 0 : C.toKop(priceStr);
+    if (priceStr !== '' && !(kop > 0)) { toast('Проверьте сумму: число больше нуля или оставьте поле пустым', 'warn'); if (priceEl) priceEl.focus(); return; }
+    state.shopping = state.shopping.filter(function (x) { return x.id !== it.id; });
+    if (kop > 0) {
+      state.expenses.push({ id: uid(), amountKop: kop, store: store, category: 'Продукты', note: it.title, at: new Date().toISOString(), source: 'shopping' });
+      recordPrice(it.title, store, kop);
+      toast('Куплено: ' + it.title + ' · −' + C.fmtBYN(kop) + ' · расход записан', 'ok');
+    } else {
+      toast('Убрано из списка без расхода: ' + it.title, 'ok');
+    }
+    closeModal(); save(); renderAll();
+  }
+  function closeModal() { modalState = null; var m = $('#modal'); if (m) m.hidden = true; }
+
+  /* ================= Питание ================= */
+  function scaleProduct(p, grams) {
+    var it = { productId: p.id, name: p.name, grams: grams };
+    C.SUM_KEYS.forEach(function (k) { it[k] = C.round((p.per100[k] || 0) * grams / 100, k === 'kcal' ? 0 : 2); });
+    return it;
+  }
+  function renderFood() {
+    var dateEl = $('#food-date'); if (dateEl && dateEl.value !== ui.foodDate) dateEl.value = ui.foodDate;
+    var day = ui.foodDate, meals = state.meals.filter(function (m) { return C.dateKey(m.at) === day; }).sort(function (a, b) { return new Date(a.at) - new Date(b.at); });
+    var diary = $('#food-diary');
+    if (diary) {
+      if (!meals.length) {
+        diary.innerHTML = '<div class="empty">За ' + esc(C.fmtDateRu(day + 'T12:00:00')) + ' записей нет. Напишите в умном вводе «Съел 2 яйца и 200 г гречки» или добавьте продукт справа.</div>';
+      } else {
+        var html = '';
+        C.MEAL_TYPES.forEach(function (type) {
+          var list = meals.filter(function (m) { return m.mealType === type; });
+          if (!list.length) return;
+          var gk = list.reduce(function (a, m) { return a + (m.items || []).reduce(function (b, it) { return b + (it.kcal || 0); }, 0); }, 0);
+          html += '<div class="diary-group"><div class="diary-group-title"><span>' + type + '</span><span>' + Math.round(gk) + ' ккал</span></div><div class="list">';
+          list.forEach(function (m) {
+            var items = m.items || [];
+            var kcal = items.reduce(function (a, it) { return a + (it.kcal || 0); }, 0);
+            var p = items.reduce(function (a, it) { return a + (it.p || 0); }, 0), f = items.reduce(function (a, it) { return a + (it.f || 0); }, 0), c = items.reduce(function (a, it) { return a + (it.c || 0); }, 0);
+            html += '<div class="row"><div class="row-main">';
+            html += '<div class="row-title">' + esc(m.title || items.map(function (i) { return i.name; }).join(', ')) + (m.estimate ? '<span class="estimate-tag" title="Значения получены от ИИ и являются оценкой">оценка ИИ</span>' : '') + '</div>';
+            html += '<div class="row-sub">' + esc(C.timeHM(m.at)) + (items.length > 1 || (items[0] && items[0].name !== m.title) ? ' · ' + items.map(function (i) { return esc(i.name) + ' ' + C.fmtNum(i.grams, 0) + ' г'; }).join(', ') : ' · ' + C.fmtNum(items[0] ? items[0].grams : 0, 0) + ' г') + '</div>';
+            html += '<div class="kbju-chips"><span class="kbju-chip">' + Math.round(kcal) + ' ккал</span><span class="kbju-chip kbju-chip--p">Б ' + C.fmtNum(p, 1) + '</span><span class="kbju-chip kbju-chip--f">Ж ' + C.fmtNum(f, 1) + '</span><span class="kbju-chip kbju-chip--c">У ' + C.fmtNum(c, 1) + '</span></div>';
+            html += '</div><button class="x-btn" type="button" data-action="del-meal" data-id="' + esc(m.id) + '" title="Удалить запись" aria-label="Удалить запись">✕</button></div>';
+          });
+          html += '</div></div>';
+        });
+        diary.innerHTML = html;
+      }
+    }
+    var totals = C.sumMeals(state.meals, day), norms = C.calcNutrition(state.profile);
+    var note = $('#norms-note');
+    if (note) note.textContent = 'Цель: ' + norms.kcal + ' ккал · Б ' + norms.protein + ' · Ж ' + norms.fat + ' · У ' + norms.carbs + ' г';
+    var nt = $('#nutrient-table');
+    if (nt) {
+      var h = '<div class="stat-grid">';
+      [['Калории', String(Math.round(totals.kcal)), Math.round(totals.kcal), norms.kcal, 'ккал'], ['Белки', C.fmtNum(totals.p, 1), totals.p, norms.protein, 'г'], ['Жиры', C.fmtNum(totals.f, 1), totals.f, norms.fat, 'г'], ['Углеводы', C.fmtNum(totals.c, 1), totals.c, norms.carbs, 'г']].forEach(function (r) {
+        var pct = r[3] > 0 ? r[2] / r[3] * 100 : 0;
+        h += '<div class="stat-box' + (pct > 105 && r[0] === 'Калории' ? ' is-bad' : '') + '"><small>' + r[0] + '</small><b>' + r[1] + ' / ' + r[3] + ' ' + r[4] + ' · ' + Math.round(pct) + '%</b></div>';
+      });
+      h += '</div><div class="nutrient-section-title">Витамины, минералы и клетчатка</div>';
+      C.MICRO_KEYS.forEach(function (k) {
+        var meta = C.MICRO_META[k], val = totals[k] || 0, nrm = norms.norms[k] || 0, pct = nrm > 0 ? val / nrm * 100 : 0;
+        h += '<div class="micro-row micro-row--wide"><span>' + esc(meta.label) + '</span>' + barHtml(pct, 'bar--micro' + microFull(pct), true) + '<span' + (pct >= 100 ? ' class="ok-mark"' : '') + '>' + microVal(k, val) + ' / ' + nrm + ' ' + esc(meta.unit) + (pct >= 100 ? ' ✓' : '') + '</span></div>';
+      });
+      nt.innerHTML = h;
+    }
+  }
+  function addFoodFromForm(e) {
+    e.preventDefault();
+    var nameEl = $('#food-product'), gramsEl = $('#food-grams'), mealEl = $('#food-meal');
+    var name = nameEl.value.trim(), grams = parseFloat(String(gramsEl.value).replace(',', '.'));
+    if (!name) { nameEl.focus(); return; }
+    var p = PRODUCT_BY_NAME[name.toLowerCase()] || PARSER.matchProduct(name, PRODUCTS);
+    if (!p) { toast('Продукт не найден в справочнике. Начните вводить название и выберите из подсказок.', 'warn', 5000); nameEl.focus(); return; }
+    if (!(grams > 0) || grams > 20000) { toast('Укажите вес в граммах (1–20000)', 'warn'); gramsEl.focus(); return; }
+    var at = ui.foodDate === todayKey() ? new Date().toISOString() : new Date(ui.foodDate + 'T12:00:00').toISOString();
+    var item = scaleProduct(p, grams);
+    state.meals.push({ id: uid(), mealType: mealEl.value, at: at, title: p.name, items: [item], estimate: false, source: 'manual' });
+    nameEl.value = ''; gramsEl.value = '';
+    save(); renderAll(); toast('Добавлено: ' + p.name + ' ' + grams + ' г · ' + Math.round(item.kcal) + ' ккал', 'ok');
+    nameEl.focus();
+  }
+  function delMeal(id) { state.meals = state.meals.filter(function (m) { return m.id !== id; }); save(); renderAll(); toast('Запись удалена'); }
+
+  /* ================= Финансы ================= */
+  function renderFinance() {
+    var mEl = $('#fin-month'); if (mEl && mEl.value !== ui.finMonth) mEl.value = ui.finMonth;
+    var s = C.monthStats(state.expenses, state.profile, ui.finMonth);
+    var hasBudget = s.budget > 0;
+    var sum = $('#fin-summary');
+    if (sum) {
+      var h = '<div class="stat-grid">';
+      h += '<div class="stat-box"><small>Потрачено за месяц</small><b>' + C.fmtBYN(s.spent) + '</b></div>';
+      h += '<div class="stat-box"><small>Бюджет месяца</small><b>' + (hasBudget ? C.fmtBYN(s.budget) : 'не задан') + '</b></div>';
+      if (hasBudget) {
+        h += '<div class="stat-box ' + (s.left >= 0 ? 'is-good' : 'is-bad') + '"><small>' + (s.left >= 0 ? 'Осталось' : 'Перерасход') + '</small><b>' + C.fmtBYN(Math.abs(s.left)) + '</b></div>';
+        h += '<div class="stat-box"><small>Безопасно тратить в день</small><b>' + (s.daysLeft > 0 ? C.fmtBYN(s.safePerDay) : '—') + '</b></div>';
+        h += '<div class="stat-box"><small>Средний расход в день</small><b>' + C.fmtBYN(s.avgPerDay) + '</b></div>';
+        h += '<div class="stat-box ' + (s.forecast <= s.budget ? 'is-good' : 'is-bad') + '"><small>Прогноз к концу месяца</small><b>' + C.fmtBYN(s.forecast) + '</b></div>';
+      } else {
+        h += '<div class="stat-box"><small>Средний расход в день</small><b>' + C.fmtBYN(s.avgPerDay) + '</b></div>';
+        h += '<div class="stat-box"><small>Операций за месяц</small><b>' + s.count + '</b></div>';
+      }
+      h += '</div>';
+      if (hasBudget) {
+        h += barHtml(s.spent / s.budget * 100, 'bar--budget');
+        if (s.spent > s.budget) h += '<div class="fin-note fin-note--warn">Бюджет месяца превышен на ' + C.fmtBYN(s.spent - s.budget) + '. Посмотрите категории с наибольшими тратами.</div>';
+        else if (s.forecast <= s.budget) h += '<div class="fin-note">При текущем темпе экономия к бюджету составит ~' + C.fmtBYN(s.budget - s.forecast) + '. Так держать!</div>';
+        else h += '<div class="fin-note fin-note--warn">При текущем темпе расходы превысят бюджет на ~' + C.fmtBYN(s.forecast - s.budget) + '. Ориентир: до ' + C.fmtBYN(s.safePerDay) + ' в день.</div>';
+      } else {
+        h += '<div class="fin-note">Укажите месячный бюджет в настройках — покажем остаток, прогноз и безопасную сумму на день. <button class="link-btn" type="button" data-action="goto" data-tab="finance">К настройкам</button></div>';
+      }
+      sum.innerHTML = h;
+    }
+    var fillBars = function (arr, total) {
+      if (!arr.length) return '<div class="empty">Пока нет расходов за этот месяц</div>';
+      var max = arr[0].kop || 1;
+      return arr.map(function (x) {
+        var pct = total > 0 ? Math.round(x.kop / total * 100) : 0;
+        return '<div class="cat-row"><span title="' + esc(x.name) + '">' + esc(x.name) + '</span>' + barHtml(x.kop / max * 100, '', true) + '<b>' + C.fmtBYN(x.kop) + ' <span class="muted">' + pct + '%</span></b></div>';
+      }).join('');
+    };
+    var cats = $('#fin-cats'); if (cats) cats.innerHTML = fillBars(s.byCategory, s.spent);
+    var catsTotal = $('#fin-cats-total'); if (catsTotal) catsTotal.textContent = s.count ? 'всего ' + C.fmtBYN(s.spent) : '';
+    var stores = $('#fin-stores'); if (stores) stores.innerHTML = fillBars(s.byStore, s.spent);
+
+    var list = $('#fin-list');
+    if (list) {
+      var rows = s.list.slice(0, 25);
+      list.innerHTML = rows.length ? rows.map(function (e) {
+        return '<div class="row"><div class="row-main"><div class="row-title">' + esc(e.note || e.category || 'Расход') + '</div><div class="row-sub">' + esc(e.category || 'Другое') + ' · ' + esc(e.store || 'Другой') + ' · ' + esc(C.fmtDateTimeRu(e.at)) + (e.source === 'ai' ? ' · ИИ' : '') + '</div></div><span class="row-amount">−' + C.fmtBYN(e.amountKop) + '</span><button class="x-btn" type="button" data-action="del-expense" data-id="' + esc(e.id) + '" title="Удалить расход" aria-label="Удалить расход">✕</button></div>';
+      }).join('') : '<div class="empty">В этом месяце ещё нет расходов. Напишите: «Купил молоко в Евроопте за 2.50» или добавьте вручную.</div>';
+    }
+    var fc = $('#fin-count'); if (fc) fc.textContent = s.count ? s.count + ' операций' : '';
+  }
+  function addExpenseFromForm(e) {
+    e.preventDefault();
+    var amtEl = $('#exp-amount'), titleEl = $('#exp-title'), catEl = $('#exp-category'), storeEl = $('#exp-store');
+    var kop = C.toKop(amtEl.value);
+    if (!(kop > 0)) { toast('Укажите сумму расхода больше нуля', 'warn'); amtEl.focus(); return; }
+    var title = titleEl.value.trim(), cat = catEl.value, store = storeEl.value;
+    state.expenses.push({ id: uid(), amountKop: kop, store: store, category: cat, note: title || cat, at: new Date().toISOString(), source: 'manual' });
+    if (title) recordPrice(title, store, kop);
+    amtEl.value = ''; titleEl.value = '';
+    save(); renderAll(); toast('Расход ' + C.fmtBYN(kop) + ' записан', 'ok');
+  }
+  function delExpense(id) { state.expenses = state.expenses.filter(function (e) { return e.id !== id; }); save(); renderAll(); toast('Расход удалён'); }
+
+  /* ================= Настройки ================= */
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function toLocalInput(iso) {
+    if (!iso) return '';
+    var d = new Date(iso); if (isNaN(d.getTime())) return '';
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function numOr(v, d) { var n = parseFloat(String(v === null || v === undefined ? '' : v).replace(',', '.')); return isFinite(n) ? n : d; }
+  function readProfileForm() {
+    var v = function (id) { var el = $('#' + id); return el ? el.value : ''; };
+    return {
+      name: v('pf-name').trim().slice(0, 40),
+      sex: v('pf-sex') === 'female' ? 'female' : 'male',
+      age: numOr(v('pf-age'), 30), height: numOr(v('pf-height'), 170), weight: numOr(v('pf-weight'), 70),
+      activity: parseFloat(v('pf-activity')) || 1.55,
+      goal: v('pf-goal') || 'maintain', special: v('pf-special') || 'none',
+      monthlyBudget: v('pf-monthly').trim().replace(',', '.'), dailyBudget: v('pf-daily').trim().replace(',', '.')
+    };
+  }
+  function fillSettingsForm() {
+    var p = state.profile, s = state.settings;
+    var set = function (id, val) { var el = $('#' + id); if (el) el.value = val === null || val === undefined ? '' : val; };
+    set('pf-name', p.name); set('pf-sex', p.sex === 'female' ? 'female' : 'male'); set('pf-age', p.age); set('pf-height', p.height);
+    set('pf-weight', p.weight); set('pf-activity', String(p.activity || 1.55)); set('pf-goal', p.goal || 'maintain'); set('pf-special', p.special || 'none');
+    set('pf-monthly', p.monthlyBudget); set('pf-daily', p.dailyBudget);
+    set('pf-backend', s.backendUrl || ''); set('pf-token', s.apiToken || '');
+    var ai = $('#pf-ai'); if (ai) ai.checked = !!s.aiEnabled;
+    renderSettingsPreview();
+  }
+  function renderSettingsPreview() {
+    var p = readProfileForm(), n = C.calcNutrition(p);
+    var wbox = $('#profile-warnings');
+    if (wbox) {
+      if (n.warnings.length) { wbox.hidden = false; wbox.innerHTML = n.warnings.map(function (w) { return '<div class="warning-item">⚠ ' + esc(w) + '</div>'; }).join(''); }
+      else { wbox.hidden = true; wbox.innerHTML = ''; }
+    }
+    var box = $('#profile-preview'); if (!box) return;
+    var pill = function (label, val, cls) { return '<div class="norm-pill' + (cls ? ' ' + cls : '') + '"><small>' + esc(label) + '</small><b>' + esc(val) + '</b></div>'; };
+    var bmiTxt = n.bmi < 18.5 ? 'недостаток массы' : n.bmi < 25 ? 'норма' : n.bmi < 30 ? 'избыток' : 'ожирение';
+    var h = pill('Калории в день', n.kcal + ' ккал', 'norm-pill--kcal') + pill('Белки', n.protein + ' г') + pill('Жиры', n.fat + ' г') + pill('Углеводы', n.carbs + ' г');
+    h += pill('Обмен (BMR)', n.bmr + ' ккал') + pill('С учётом активности', n.tdee + ' ккал');
+    h += pill('ИМТ', C.fmtNum(n.bmi, 1) + ' · ' + bmiTxt) + pill('Вода (ориентир)', n.water + ' мл');
+    var mb = C.monthBudgetKop(p), now = new Date(), dim = C.daysInMonth(C.monthKey(now));
+    h += pill('Бюджет в день', mb > 0 ? C.fmtBYN(C.dailyBudgetKop(p, now)) + ' (месяц / ' + dim + ' дн.)' : 'не задан');
+    box.innerHTML = h;
+  }
+  function saveProfile() {
+    var p = readProfileForm();
+    if (!(p.age >= 14 && p.age <= 100)) { toast('Возраст: от 14 до 100 лет', 'warn'); $('#pf-age').focus(); return; }
+    if (!(p.height >= 120 && p.height <= 230)) { toast('Рост: от 120 до 230 см', 'warn'); $('#pf-height').focus(); return; }
+    if (!(p.weight >= 30 && p.weight <= 300)) { toast('Вес: от 30 до 300 кг', 'warn'); $('#pf-weight').focus(); return; }
+    for (var k = 0; k < 2; k++) {
+      var id = k === 0 ? 'pf-monthly' : 'pf-daily', v = k === 0 ? p.monthlyBudget : p.dailyBudget;
+      if (v !== '' && (!isFinite(parseFloat(v)) || parseFloat(v) < 0)) { toast('Бюджет должен быть неотрицательным числом', 'warn'); $('#' + id).focus(); return; }
+    }
+    var url = $('#pf-backend').value.trim().replace(/\/+$/, '');
+    if (url && !/^https?:\/\//i.test(url)) { toast('URL бэкенда должен начинаться с http:// или https://', 'warn'); $('#pf-backend').focus(); return; }
+    state.profile = Object.assign({}, state.profile, p);
+    state.settings.backendUrl = url;
+    state.settings.aiEnabled = !!$('#pf-ai').checked;
+    state.settings.apiToken = $('#pf-token').value.trim();
+    pending = null; renderPreview();
+    save(); fillSettingsForm(); renderAll(); refreshAiStatus();
+    toast('Настройки сохранены, нормы пересчитаны', 'ok');
+  }
+
+  /* ================= Данные: экспорт, импорт, демо, сброс ================= */
+  function exportData() {
+    var payload = { app: 'smartlife-by', version: 1, exportedAt: new Date().toISOString(), state: state };
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'smartlife-by-' + todayKey() + '.json';
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 800);
+    toast('Файл экспорта скачан: smartlife-by-' + todayKey() + '.json', 'ok');
+  }
+  function sanitizeLoaded(s) {
+    if (!s || typeof s !== 'object') throw new Error('bad');
+    if (!s.profile && !s.settings && !Array.isArray(s.tasks)) throw new Error('bad');
+    var base = freshState();
+    base.profile = Object.assign(base.profile, s.profile || {});
+    base.settings = Object.assign(base.settings, s.settings || {});
+    ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory'].forEach(function (k) {
+      if (Array.isArray(s[k])) {
+        base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; }).map(function (x) { return x.id ? x : Object.assign({ id: uid() }, x); });
+      }
+    });
+    return base;
+  }
+  function importData(file) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var parsed = JSON.parse(String(reader.result));
+        var s = parsed && parsed.state ? parsed.state : parsed;
+        state = sanitizeLoaded(s);
+        pending = null;
+        save(); fillSettingsForm(); renderPreview(); renderAll(); refreshAiStatus();
+        toast('Импорт готов: дел ' + state.tasks.length + ', покупок ' + state.shopping.length + ', питания ' + state.meals.length + ', расходов ' + state.expenses.length, 'ok', 6000);
+      } catch (e) {
+        toast('Не удалось прочитать файл: это не экспорт SmartLife BY', 'err', 5500);
+      } finally {
+        var f = $('#import-file'); if (f) f.value = '';
+      }
+    };
+    reader.onerror = function () { toast('Ошибка чтения файла', 'err'); };
+    reader.readAsText(file);
+  }
+  function resetAll() {
+    if (!window.confirm('Удалить ВСЕ данные без возможности восстановления?\n\nДела, покупки, дневник питания, расходы, вес и настройки будут стёрты. Сначала можно сделать экспорт JSON.')) return;
+    state = freshState(); pending = null; save();
+    fillSettingsForm(); renderPreview(); renderAll(); refreshAiStatus();
+    toast('Все данные удалены', 'ok');
+  }
+  function loadDemo() {
+    var hasData = state.tasks.length || state.shopping.length || state.meals.length || state.expenses.length;
+    if (hasData && !window.confirm('Добавить демо-записи к текущим данным?')) return;
+    var now = new Date(), tk = todayKey();
+    function at(h, m) { return new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0, 0).toISOString(); }
+    function daysAgo(n, h, m) { var d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - n, h || 12, m || 0, 0, 0); return d.toISOString(); }
+    var tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 10, 0, 0, 0).toISOString();
+    var tomorrowEve = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 19, 30, 0, 0).toISOString();
+    state.tasks.push(
+      { id: uid(), title: 'Оплатить интернет до 10 числа', done: false, reminderAt: tomorrow, createdAt: now.toISOString(), source: 'demo' },
+      { id: uid(), title: 'Позвонить маме вечером', done: false, reminderAt: tomorrowEve, createdAt: now.toISOString(), source: 'demo' },
+      { id: uid(), title: 'Записаться к стоматологу', done: false, reminderAt: null, createdAt: now.toISOString(), source: 'demo' },
+      { id: uid(), title: 'Выпить витамин D', done: true, reminderAt: null, doneAt: now.toISOString(), createdAt: now.toISOString(), source: 'demo' }
+    );
+    var shopDemo = [
+      { title: 'Молоко 2,5%', qty: 2, unit: 'л', store: 'Евроопт', estKop: 440 },
+      { title: 'Хлеб «Нарочанский»', qty: 1, unit: 'шт', store: 'Копеечка', estKop: 175 },
+      { title: 'Яйца С1', qty: 10, unit: 'шт', store: 'Евроопт', estKop: 369 },
+      { title: 'Гречка', qty: 1, unit: 'упак', store: 'Евроопт', estKop: 299 },
+      { title: 'Сыр «Пошехонский»', qty: 1, unit: 'упак', store: 'Санта', estKop: 0 }
+    ];
+    shopDemo.forEach(function (it) { state.shopping.push(Object.assign({ id: uid(), createdAt: now.toISOString() }, it)); recordPrice(it.title, it.store, it.estKop); });
+    state.expenses.push(
+      { id: uid(), amountKop: 2345, store: 'Евроопт', category: 'Продукты', note: 'Продукты на неделю', at: at(10, 20), source: 'demo' },
+      { id: uid(), amountKop: 680, store: 'Копеечка', category: 'Продукты', note: 'Хлеб и молоко', at: at(11, 5), source: 'demo' },
+      { id: uid(), amountKop: 950, store: 'Другой', category: 'Кафе и доставка', note: 'Обед в кафе', at: at(13, 40), source: 'demo' },
+      { id: uid(), amountKop: 1500, store: 'Другой', category: 'Транспорт', note: 'Такси', at: at(9, 5), source: 'demo' },
+      { id: uid(), amountKop: 1290, store: 'Другой', category: 'Здоровье и аптека', note: 'Аптека', at: daysAgo(2, 18, 10), source: 'demo' }
+    );
+    var mealPlan = [
+      ['На завтрак съел овсянку 250 г', 'Завтрак', at(8, 30)],
+      ['Съел 150 г куриной грудки и 200 г риса', 'Обед', at(13, 15)],
+      ['Выпил кофе с молоком', 'Перекус', at(15, 30)],
+      ['Съел 2 яйца и 200 г гречки', 'Ужин', at(18, 45)]
+    ];
+    mealPlan.forEach(function (mp) {
+      var r = PARSER.parseText(mp[0], new Date(mp[2]));
+      if (r && r.type === 'food' && r.items && r.items.length) {
+        state.meals.push({ id: uid(), mealType: mp[1], at: mp[2], title: r.title, items: r.items, estimate: false, source: 'demo' });
+      }
+    });
+    state.weights.push({ at: daysAgo(10, 8, 0), kg: 81.2 }, { at: daysAgo(5, 8, 0), kg: 80.8 }, { at: daysAgo(1, 8, 0), kg: 80.4 });
+    state.profile.weight = 80.4;
+    if (!String(state.profile.monthlyBudget || '').trim()) state.profile.monthlyBudget = '1800';
+    ui.foodDate = tk; ui.finMonth = C.monthKey(now);
+    save(); fillSettingsForm(); renderAll(); switchTab('today');
+    toast('Демо-данные загружены: посмотрите дашборд, вкладки и настройки', 'ok', 5500);
+  }
+
+  /* ================= Умный ввод, ИИ и подтверждение ================= */
+  var smartBusy = false;
+  function localIso(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+  function backendBase() { return String(state.settings.backendUrl || '').trim().replace(/\/+$/, ''); }
+  function authHeaders(extra) {
+    var h = extra || {};
+    if (state.settings.apiToken) h.Authorization = 'Bearer ' + state.settings.apiToken;
+    return h;
+  }
+  function typeLabel(t) { return { task: 'Дело / напоминание', shopping: 'Список покупок', food: 'Питание', expense: 'Расход' }[t] || t; }
+  function guessMealType(d) { var h = new Date(d).getHours(); return h < 11 ? 'Завтрак' : h < 16 ? 'Обед' : h < 22 ? 'Ужин' : 'Перекус'; }
+
+  function refreshAiStatus() {
+    var el = $('#ai-status'); if (!el) return;
+    var txt = el.querySelector('span');
+    var set = function (cls, text, title) { el.className = 'status ' + cls; if (txt) txt.textContent = text; el.title = title || text; };
+    var base = backendBase();
+    if (!state.settings.aiEnabled) { set('status--local', 'Локальный разбор', 'ИИ-разбор выключен в настройках — фразы разбираются встроенным парсером'); return; }
+    if (!base) { set('status--local', 'Локальный разбор', 'URL ИИ-бэкенда не задан — используется встроенный парсер'); return; }
+    set('status--local', 'Проверка ИИ…', 'Проверяем доступность ' + base);
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 4000);
+    var opts = { method: 'GET', headers: authHeaders() }; if (ctrl) opts.signal = ctrl.signal;
+    fetch(base + '/health', opts).then(function (r) { return r.json(); }).then(function (j) {
+      clearTimeout(timer);
+      if (j && j.ok && j.ai_configured) set('status--ai', 'ИИ: ' + (j.model || 'подключён'), 'ИИ-бэкенд доступен. Модель: ' + (j.model || 'не указана'));
+      else if (j && j.ok) set('status--warn', 'ИИ не настроен', 'Бэкенд работает, но в backend/.env не задана модель (AI_MODEL). Пока используется локальный разбор.');
+      else set('status--local', 'Локальный разбор', 'Неожиданный ответ ' + base + '/health');
+    }).catch(function () {
+      clearTimeout(timer);
+      set('status--local', 'Локальный разбор', 'ИИ-бэкенд ' + base + ' недоступен — фразы разбираются встроенным парсером');
+    });
+  }
+  function callBackend(text, now) {
+    var base = backendBase();
+    if (!base) return Promise.reject(new Error('URL бэкенда не задан'));
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 16000);
+    var opts = { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ text: text, now: localIso(now) }) };
+    if (ctrl) opts.signal = ctrl.signal;
+    return fetch(base + '/parse', opts).then(function (r) {
+      return r.text().then(function (t) { var j = null; try { j = JSON.parse(t); } catch (e) { j = null; } return { status: r.status, body: j }; });
+    }).then(function (res) { clearTimeout(timer); return res; }, function (err) { clearTimeout(timer); throw err; });
+  }
+  function backendReason(resp) {
+    if (!resp) return 'нет ответа';
+    var b = resp.body || {};
+    if (resp.status === 401) return 'неверный токен API';
+    if (resp.status === 429) return 'слишком много запросов';
+    if (b.error === 'ai_not_configured') return 'ИИ не настроен на сервере';
+    if (resp.status === 404) return 'эндпоинт /parse не найден';
+    if (resp.status >= 500) return 'ошибка сервера ' + resp.status;
+    return 'код ' + resp.status;
+  }
+  function normalizeAiFood(d) {
+    if (!d || d.type !== 'food') return d;
+    var its = (d.items || []).filter(function (i) { return i && i.name && i.grams > 0; });
+    if (!its.length && (d.calories > 0 || d.protein > 0 || d.fat > 0 || d.carbs > 0)) {
+      var g = d.weight_grams > 0 ? d.weight_grams : 100, v = d.vitamins || {};
+      its = [{ productId: null, name: d.title || 'Приём пищи', grams: g, kcal: d.calories || 0, p: d.protein || 0, f: d.fat || 0, c: d.carbs || 0, fib: 0, C: v.C || 0, D: v.D || 0, B12: v.B12 || 0, Fe: v.Fe || v.iron || 0 }];
+    }
+    d.items = its;
+    if (!d.title && its.length) d.title = its.map(function (i) { return i.name; }).join(', ');
+    return d;
+  }
+
+  function renderPreview() {
+    var box = $('#preview'); if (!box) return;
+    if (!pending) { box.hidden = true; box.innerHTML = ''; return; }
+    var d = pending.data, src = pending.source, h = '<div class="preview-head">';
+    h += '<b>Проверьте перед записью · ' + esc(typeLabel(d.type)) + '</b>';
+    h += '<span class="preview-source' + (src === 'ai' ? ' preview-source--ai' : '') + '">' + (src === 'ai' ? 'ИИ' + (pending.model ? ': ' + esc(pending.model) : '') : 'Локальный разбор') + '</span></div>';
+    var canConfirm = true;
+
+    if (d.type === 'task') {
+      h += '<div class="inline-form" style="margin-top:0">';
+      h += '<input type="text" data-pfield="title" maxlength="160" value="' + esc(d.title) + '" placeholder="Название дела" aria-label="Название дела" style="flex:2 1 220px">';
+      h += '<input type="datetime-local" data-pfield="reminder" value="' + esc(toLocalInput(d.reminder_time)) + '" aria-label="Время напоминания" style="flex:0 1 200px">';
+      h += '</div><div class="preview-rows">';
+      h += '<div><span>Напоминание</span><span>' + (d.reminder_time ? esc(C.fmtDateTimeRu(d.reminder_time)) : 'без времени') + '</span></div>';
+      if (d.store) h += '<div><span>Магазин</span><span>' + esc(d.store) + '</span></div>';
+      h += '</div>';
+      if (d.reminder_time && new Date(d.reminder_time).getTime() <= Date.now()) h += '<div class="preview-warn">Указанное время уже прошло — напоминание сработает сразу после подтверждения. Поправьте время, если нужно.</div>';
+    } else if (d.type === 'expense') {
+      h += '<div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-top:8px">';
+      h += '<label>Сумма, BYN<input type="number" inputmode="decimal" min="0" step="0.01" data-pfield="amount" value="' + (d.amount_byn != null ? esc(C.kopToInput(C.toKop(d.amount_byn))) : '') + '" placeholder="0,00"></label>';
+      h += '<label>На что<input type="text" maxlength="100" data-pfield="title" value="' + esc(d.title) + '" placeholder="например, молоко"></label>';
+      h += '<label>Категория<select data-pfield="category">' + C.EXPENSE_CATEGORIES.map(function (c) { return '<option' + (c === d.category ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select></label>';
+      h += '<label>Магазин / место<select data-pfield="store">' + storeOptions(d.store || 'Другой', false) + '</select></label>';
+      h += '</div>';
+      if (d.amount_byn == null) h += '<div class="preview-warn">Сумма не распознана — впишите её в поле «Сумма», иначе расход не запишется.</div>';
+    } else if (d.type === 'shopping') {
+      h += '<div class="inline-form" style="margin-top:0;align-items:center"><span class="muted">Магазин для списка:</span><select data-pfield="store" aria-label="Магазин">' + storeOptions(d.store || '', true) + '</select></div>';
+      if (d.items && d.items.length) {
+        h += '<div class="preview-items">';
+        d.items.forEach(function (it, idx) {
+          var pr = it.price_byn != null ? ' · ' + C.fmtBYN(C.toKop(it.price_byn)) : '';
+          h += '<div class="preview-item"><div><b>' + esc(cap(it.title)) + '</b><small>' + esc(C.fmtNum(it.qty || 1, 2).replace(',00', '')) + ' ' + esc(it.unit || 'шт') + pr + '</small></div>';
+          h += '<button class="x-btn" type="button" data-action="preview-del-item" data-idx="' + idx + '" title="Убрать товар" aria-label="Убрать товар">✕</button></div>';
+        });
+        h += '</div>';
+      } else { canConfirm = false; h += '<div class="preview-warn">Товары не распознаны — попробуйте переформулировать фразу, например: «Купить молоко 2 л, хлеб и яйца 10 шт».</div>'; }
+    } else if (d.type === 'food') {
+      var items = d.items || [], tot = { kcal: 0, p: 0, f: 0, c: 0 };
+      items.forEach(function (it) { tot.kcal += it.kcal || 0; tot.p += it.p || 0; tot.f += it.f || 0; tot.c += it.c || 0; });
+      var mt = d.meal_type && C.MEAL_TYPES.indexOf(d.meal_type) !== -1 ? d.meal_type : '';
+      h += '<div class="inline-form" style="margin-top:0;align-items:center"><span class="muted">Приём пищи:</span><select data-pfield="meal_type" aria-label="Приём пищи"><option value=""' + (!mt ? ' selected' : '') + '>определить по времени</option>' + C.MEAL_TYPES.map(function (x) { return '<option' + (x === mt ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select></div>';
+      if (items.length) {
+        h += '<div class="preview-items">';
+        items.forEach(function (it, idx) {
+          h += '<div class="preview-item"><div><b>' + esc(it.name) + '</b><small>' + esc(C.fmtNum(it.grams, 0)) + ' г · ' + Math.round(it.kcal || 0) + ' ккал · Б ' + C.fmtNum(it.p || 0, 1) + ' · Ж ' + C.fmtNum(it.f || 0, 1) + ' · У ' + C.fmtNum(it.c || 0, 1) + '</small></div>';
+          h += '<button class="x-btn" type="button" data-action="preview-del-item" data-idx="' + idx + '" title="Убрать продукт" aria-label="Убрать продукт">✕</button></div>';
+        });
+        h += '</div>';
+        h += '<div class="preview-rows"><div><span>Итого за приём</span><span><b>' + Math.round(tot.kcal) + ' ккал</b> · Б ' + C.fmtNum(tot.p, 1) + ' · Ж ' + C.fmtNum(tot.f, 1) + ' · У ' + C.fmtNum(tot.c, 1) + ' г</span></div></div>';
+      } else { canConfirm = false; h += '<div class="preview-warn">Продукты не распознаны — назовите продукт и вес: «Съел 200 г гречки», «Выпил стакан кефира».</div>'; }
+      if (d._unknown && d._unknown.length) {
+        var unk = d._unknown.map(function (u) { return typeof u === 'string' ? u : (u && (u.name || u.title)) || String(u); });
+        h += '<div class="preview-warn">Не найдено в справочнике: ' + esc(unk.join(', ')) + '. Эти продукты не учтены — добавьте их вручную или опишите иначе.</div>';
+      }
+      if (src === 'ai' && items.length) h += '<div class="preview-warn">КБЖУ и витамины оценены ИИ по типовым данным — это ориентир, а не точные значения с этикетки. После записи приём будет помечен как «оценка ИИ».</div>';
+      if (d.confidence != null && d.confidence < 0.55) h += '<div class="preview-warn">ИИ не уверен в разборе (уверенность ' + Math.round(d.confidence * 100) + '%) — проверьте состав и при необходимости отмените.</div>';
+    } else {
+      canConfirm = false; h += '<div class="preview-warn">Неизвестный тип записи.</div>';
+    }
+
+    h += '<div class="preview-actions"><button class="primary-btn" type="button" data-action="preview-confirm"' + (canConfirm ? '' : ' disabled') + '>Записать</button><button class="btn" type="button" data-action="preview-cancel">Отмена</button></div>';
+    box.innerHTML = h; box.hidden = false;
+  }
+  function onPreviewEdit(e) {
+    if (!pending || !e.target || !e.target.getAttribute) return;
+    var f = e.target.getAttribute('data-pfield'); if (!f) return;
+    var d = pending.data, v = e.target.value;
+    if (f === 'title') d.title = v;
+    else if (f === 'amount') { var s = String(v).trim().replace(',', '.'), n = parseFloat(s); d.amount_byn = (s !== '' && isFinite(n) && n >= 0) ? Math.round(n * 100) / 100 : null; }
+    else if (f === 'category') d.category = v;
+    else if (f === 'store') d.store = v;
+    else if (f === 'meal_type') d.meal_type = v;
+    else if (f === 'reminder') {
+      if (v) { var dd = new Date(v); d.reminder_time = isNaN(dd.getTime()) ? null : dd.toISOString(); } else d.reminder_time = null;
+      if (e.type === 'change') renderPreview();
+    }
+  }
+  function previewDelItem(idx) {
+    if (!pending) return;
+    var d = pending.data, its = d.items || [];
+    if (!its[idx]) return;
+    its.splice(idx, 1); d.items = its;
+    if (d.type === 'food') d.title = its.map(function (i) { return i.name; }).join(', ');
+    renderPreview();
+  }
+  function cancelPreview() {
+    pending = null; renderPreview();
+    var hint = $('#smart-hint'); if (hint) { hint.classList.remove('is-error'); hint.textContent = 'Запись отменена. Можно изменить фразу и отправить снова.'; }
+  }
+  function scrollPreviewIntoView() {
+    var box = $('#preview'); if (box && box.scrollIntoView) { try { box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {} }
+  }
+  function setSmartBusy(busy) {
+    var btn = $('#smart-form button[type="submit"]');
+    if (btn) { btn.disabled = busy; btn.textContent = busy ? 'Разбираю…' : 'Записать'; }
+  }
+  function handleSmartSubmit(e) {
+    if (e) e.preventDefault();
+    if (smartBusy) return;
+    var inp = $('#smart-input'), hint = $('#smart-hint'); if (!inp || !hint) return;
+    var text = inp.value.trim(); if (!text) { inp.focus(); return; }
+    var now = new Date();
+    smartBusy = true; setSmartBusy(true);
+    hint.classList.remove('is-error');
+    var useAi = !!state.settings.aiEnabled && !!backendBase();
+    hint.textContent = useAi ? 'Разбираю фразу с помощью ИИ…' : 'Разбираю фразу…';
+    var done = function () { smartBusy = false; setSmartBusy(false); };
+    var runLocal = function (note) {
+      var res = null;
+      try { res = PARSER.parseText(text, now); } catch (err) { res = null; }
+      if (!res) {
+        pending = null; renderPreview();
+        hint.classList.add('is-error');
+        hint.textContent = 'Не получилось разобрать фразу. Примеры: «Купил молоко в Евроопте за 2.50», «Съел 200 г гречки», «Напомни в 18:30 купить хлеб в Копеечке».';
+        if (note) toast(note, 'warn', 5000);
+        done(); return;
+      }
+      pending = { data: res, source: 'local', model: '', rawText: text };
+      inp.value = '';
+      hint.textContent = (note ? note + ' ' : '') + 'Проверьте черновик и нажмите «Записать».';
+      if (note) toast(note, 'warn', 4500);
+      renderPreview(); done(); scrollPreviewIntoView();
+    };
+    if (!useAi) { runLocal(null); return; }
+    callBackend(text, now).then(function (resp) {
+      if (resp && resp.status === 200 && resp.body && resp.body.ok && resp.body.data) {
+        var data = null;
+        try { data = normalizeAiFood(C.normalizeParsed(resp.body.data, now)); } catch (err) { data = null; }
+        if (data) {
+          pending = { data: data, source: 'ai', model: resp.body.model || '', rawText: text };
+          inp.value = '';
+          hint.textContent = 'ИИ разобрал фразу' + (resp.body.model ? ' (' + resp.body.model + ')' : '') + '. Проверьте черновик и нажмите «Записать».';
+          renderPreview(); done(); scrollPreviewIntoView(); return;
+        }
+        runLocal('ИИ вернул неожиданный формат — разобрано локально.');
+        return;
+      }
+      runLocal('ИИ-бэкенд недоступен (' + backendReason(resp) + ') — разобрано локально.');
+    }).catch(function () {
+      runLocal('ИИ-бэкенд не отвечает — разобрано локально.');
+    });
+  }
+
+  /* Применение подтверждённого черновика к состоянию (без сохранения — его делает confirmPreview) */
+  function applyParsed(d, src) {
+    var now = new Date(), nowIso = now.toISOString(), tag = src === 'ai' ? 'ai' : 'local';
+    if (d.type === 'task') {
+      var title = String(d.title || '').trim().slice(0, 160) || 'Задача';
+      var reminderAt = null;
+      if (d.reminder_time) { var rd = new Date(d.reminder_time); if (!isNaN(rd.getTime())) reminderAt = rd.toISOString(); }
+      state.tasks.push({ id: uid(), title: title, store: d.store || '', done: false, reminderAt: reminderAt, createdAt: nowIso, source: tag });
+      return { ok: true, tab: 'today', message: 'Дело: «' + title + '»' + (reminderAt ? ' · напоминание ' + C.fmtDateTimeRu(reminderAt) : ' (без времени)') };
+    }
+    if (d.type === 'expense') {
+      var kop = d.amount_byn == null ? 0 : C.toKop(d.amount_byn);
+      if (!(kop > 0)) return { ok: false, error: 'Не указана сумма расхода — впишите её в поле «Сумма» и подтвердите' };
+      var store = d.store ? (C.STORES.indexOf(d.store) !== -1 ? d.store : (C.findStore(d.store) || 'Другой')) : 'Другой';
+      var etitle = String(d.title || '').trim().slice(0, 100) || 'Расход';
+      var cat = d.category && C.EXPENSE_CATEGORIES.indexOf(d.category) !== -1 ? d.category : C.detectCategory(etitle, store);
+      state.expenses.push({ id: uid(), amountKop: kop, store: store, category: cat, note: etitle, at: nowIso, source: tag });
+      recordPrice(etitle, store, kop);
+      var pk = priceKey(etitle), removed = null;
+      if (pk && pk.length >= 3) {
+        for (var i = 0; i < state.shopping.length; i++) {
+          var sIt = state.shopping[i], sk = priceKey(sIt.title);
+          if (!sk) continue;
+          if ((sk === pk || sk.indexOf(pk) === 0 || pk.indexOf(sk) === 0) && (!sIt.store || sIt.store === store || store === 'Другой')) {
+            removed = state.shopping.splice(i, 1)[0]; break;
+          }
+        }
+      }
+      return { ok: true, tab: 'finance', message: 'Расход ' + C.fmtBYN(kop) + ' · ' + cat + ' · ' + store + (removed ? ' · убрано из списка покупок: ' + removed.title : '') };
+    }
+    if (d.type === 'shopping') {
+      var items = (d.items || []).filter(function (x) { return x && (x.title || x.name); });
+      if (!items.length) return { ok: false, error: 'В списке покупок нет товаров — попробуйте переформулировать' };
+      var sstore = d.store && C.STORES.indexOf(d.store) !== -1 ? d.store : '';
+      var names = [];
+      items.forEach(function (it) {
+        var t = cap(String(it.title || it.name || '').trim()).slice(0, 100); if (!t) return;
+        var qty = Number(it.qty) > 0 ? Number(it.qty) : 1;
+        var unit = String(it.unit || 'шт').trim().slice(0, 10) || 'шт';
+        var est = it.price_byn != null && it.price_byn > 0 ? C.toKop(it.price_byn) : lastPriceKop(t);
+        // если такой товар уже есть в том же магазине — не плодим дубли, увеличиваем количество
+        var ex = null;
+        for (var j = 0; j < state.shopping.length; j++) {
+          var c = state.shopping[j];
+          if (priceKey(c.title) === priceKey(t) && (c.store || '') === sstore && (c.unit || 'шт') === unit) { ex = c; break; }
+        }
+        if (ex) { ex.qty = C.round((Number(ex.qty) || 1) + qty, 2); if (!(ex.estKop > 0) && est > 0) ex.estKop = est; }
+        else state.shopping.push({ id: uid(), title: t, qty: qty, unit: unit, store: sstore, estKop: est, createdAt: nowIso, source: tag });
+        names.push(t);
+      });
+      if (!names.length) return { ok: false, error: 'В списке покупок нет товаров — попробуйте переформулировать' };
+      return { ok: true, tab: 'shopping', message: 'В список покупок: ' + names.join(', ') };
+    }
+    if (d.type === 'food') {
+      var rawItems = (d.items || []).filter(function (x) { return x && (x.name || x.title) && Number(x.grams) > 0; });
+      if (!rawItems.length) return { ok: false, error: 'Не удалось определить продукты — назовите продукт и вес, например «Съел 200 г гречки»' };
+      var fitems = rawItems.map(function (it) {
+        var o = { productId: it.productId || null, name: String(it.name || it.title).trim().slice(0, 120), grams: C.round(Number(it.grams) || 0, 0) };
+        C.SUM_KEYS.forEach(function (k) { o[k] = Math.max(0, C.round(C.num(it[k], 0), k === 'kcal' ? 0 : 2)); });
+        return o;
+      });
+      var mealType = C.MEAL_TYPES.indexOf(d.meal_type) !== -1 ? d.meal_type : guessMealType(now);
+      var ftitle = String(d.title || '').trim().slice(0, 160) || fitems.map(function (i) { return i.name; }).join(', ');
+      state.meals.push({ id: uid(), mealType: mealType, at: nowIso, title: ftitle, items: fitems, estimate: tag === 'ai', source: tag });
+      var kcal = fitems.reduce(function (a, i) { return a + (i.kcal || 0); }, 0);
+      return { ok: true, tab: 'food', message: 'В дневник (' + mealType + '): ' + ftitle + ' · ' + Math.round(kcal) + ' ккал' + (tag === 'ai' ? ' · оценка ИИ' : '') };
+    }
+    return { ok: false, error: 'Неизвестный тип записи' };
+  }
+  function confirmPreview() {
+    if (!pending) return;
+    var src = pending.source;
+    var res = applyParsed(pending.data, src);
+    if (!res || !res.ok) { toast((res && res.error) || 'Не удалось записать', 'warn', 5000); return; }
+    pending = null; renderPreview();
+    var inp = $('#smart-input'); if (inp) inp.value = '';
+    var hint = $('#smart-hint'); if (hint) { hint.classList.remove('is-error'); hint.textContent = 'Записано. ' + (res.message || ''); }
+    save(); renderAll();
+    if (res.tab) switchTab(res.tab);
+    toast(res.message || 'Записано', 'ok', 5000);
+  }
+
+  /* ================= Навигация, уведомления, голос, запуск ================= */
+  function switchTab(name) {
+    if (['today', 'shopping', 'food', 'finance'].indexOf(name) === -1) return;
+    ui.tab = name;
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
+      var on = b.getAttribute('data-tab') === name;
+      b.classList.toggle('is-active', on); b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    ['today', 'shopping', 'food', 'finance'].forEach(function (n) {
+      var p = document.getElementById('tab-' + n); if (!p) return;
+      var on = n === name; p.hidden = !on; p.classList.toggle('is-active', on);
+    });
+  }
+  function scrollToTabs() {
+    var t = $('#tabs'); if (t && t.scrollIntoView) { try { t.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {} }
+  }
+  function updateStorageInfo() {
+    var el = $('#storage-info'); if (!el) return;
+    el.textContent = 'в браузере: дел ' + state.tasks.length + ' · покупок ' + state.shopping.length + ' · приёмов пищи ' + state.meals.length + ' · расходов ' + state.expenses.length;
+  }
+  function renderAll() {
+    renderDashboard(); renderToday(); renderShopping(); renderFood(); renderFinance(); updateStorageInfo();
+  }
+  function buildStaticOptions() {
+    var act = $('#pf-activity'); if (act) act.innerHTML = C.ACTIVITY.map(function (a) { return '<option value="' + a.value + '">' + esc(a.label) + '</option>'; }).join('');
+    var goal = $('#pf-goal'); if (goal) goal.innerHTML = C.GOALS.map(function (g) { return '<option value="' + g.value + '">' + esc(g.label) + '</option>'; }).join('');
+    var cat = $('#exp-category'); if (cat) cat.innerHTML = C.EXPENSE_CATEGORIES.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('');
+    var sh = $('#shop-store'); if (sh) sh.innerHTML = storeOptions('', true);
+    var es = $('#exp-store'); if (es) es.innerHTML = storeOptions('Другой', false);
+    var dl = $('#products-datalist'); if (dl) dl.innerHTML = PRODUCTS.map(function (p) { return '<option value="' + esc(p.name) + '"></option>'; }).join('');
+  }
+
+  function updateNotifyBtn() {
+    var b = $('#btn-notify'); if (!b) return;
+    if (!('Notification' in window)) { b.classList.remove('is-on'); b.title = 'Браузер не поддерживает уведомления — напоминания появятся на странице'; return; }
+    if (Notification.permission === 'granted') { b.classList.add('is-on'); b.title = 'Уведомления браузера включены'; }
+    else { b.classList.remove('is-on'); b.title = 'Включить уведомления браузера для напоминаний'; }
+  }
+  function enableNotifications() {
+    if (!('Notification' in window)) { toast('Браузер не поддерживает уведомления — напоминания будут появляться внутри страницы', 'warn', 4500); return; }
+    if (Notification.permission === 'granted') { toast('Уведомления уже включены'); return; }
+    if (Notification.permission === 'denied') { toast('Уведомления запрещены в настройках браузера для этого сайта — напоминания появятся только на странице', 'warn', 5000); return; }
+    try {
+      var pr = Notification.requestPermission(function (p) { onNotifyPermission(p); });
+      if (pr && pr.then) pr.then(onNotifyPermission).catch(function () {});
+    } catch (e) { toast('Не удалось запросить разрешение на уведомления', 'warn'); }
+  }
+  function onNotifyPermission(p) {
+    updateNotifyBtn();
+    if (p === 'granted') toast('Уведомления включены — напоминания придут, пока открыта эта вкладка', 'ok');
+    else if (p === 'denied') toast('Уведомления не разрешены — напоминания появятся на странице', 'warn');
+  }
+  function beep() {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+      var ctx = new AC(), t = ctx.currentTime;
+      [0, 0.25].forEach(function (off) {
+        var o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine'; o.frequency.value = 880;
+        g.gain.setValueAtTime(0.0001, t + off); g.gain.exponentialRampToValueAtTime(0.08, t + off + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + off + 0.18);
+        o.connect(g); g.connect(ctx.destination); o.start(t + off); o.stop(t + off + 0.2);
+      });
+      setTimeout(function () { try { ctx.close(); } catch (e) {} }, 900);
+    } catch (e) {}
+  }
+  function fireReminder(t) {
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        var n = new Notification('⏰ ' + t.title, { body: 'Напоминание · Умный день', tag: 'sla-' + t.id, icon: './icon.svg' });
+        n.onclick = function () { try { window.focus(); } catch (e) {} try { n.close(); } catch (e) {} };
+      }
+    } catch (e) {}
+    toast('⏰ Напоминание: ' + t.title, 'warn', 12000);
+    beep();
+  }
+  function tickReminders() {
+    var now = Date.now(), changed = false;
+    (state.tasks || []).forEach(function (t) {
+      if (!t || t.done || t.reminded || !t.reminderAt) return;
+      var at = new Date(t.reminderAt).getTime(); if (isNaN(at) || at > now) return;
+      t.reminded = true; changed = true;
+      if (now - at > 24 * 60 * 60 * 1000) return; // слишком старое — не беспокоим
+      fireReminder(t);
+    });
+    if (changed) { save(); renderAll(); }
+  }
+
+  var recog = null, listening = false;
+  function setMicUi(on) {
+    var btn = $('#btn-mic'); if (!btn) return;
+    btn.classList.toggle('is-rec', !!on);
+    btn.title = on ? 'Идёт запись — нажмите, чтобы остановить' : 'Голосовой ввод';
+  }
+  function toggleMic() {
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    var inp = $('#smart-input'), hint = $('#smart-hint');
+    if (!SR) { toast('Голосовой ввод не поддерживается этим браузером. Откройте сайт в Chrome или Edge (нужен интернет).', 'warn', 5500); return; }
+    if (listening && recog) { try { recog.stop(); } catch (e) {} return; }
+    try {
+      recog = new SR(); recog.lang = 'ru-RU'; recog.interimResults = false; recog.continuous = false; recog.maxAlternatives = 1;
+      recog.onstart = function () {
+        listening = true; setMicUi(true);
+        if (hint) { hint.classList.remove('is-error'); hint.textContent = 'Слушаю… Говорите фразу, например: «Съел 200 г гречки».'; }
+      };
+      recog.onresult = function (ev) {
+        try {
+          var t = ev.results[0][0].transcript;
+          if (inp) inp.value = t;
+          if (hint) { hint.classList.remove('is-error'); hint.textContent = 'Распознано: «' + t + '». Проверьте текст и нажмите «Записать».'; }
+        } catch (e) {}
+      };
+      recog.onerror = function (ev) {
+        var code = ev && ev.error;
+        var msg = (code === 'not-allowed' || code === 'service-not-allowed') ? 'Микрофон запрещён — разрешите доступ в настройках браузера'
+          : code === 'no-speech' ? 'Речь не распознана — попробуйте ещё раз'
+          : code === 'network' ? 'Голосовой ввод работает только онлайн (сервис распознавания недоступен)'
+          : 'Ошибка голосового ввода (' + (code || 'unknown') + ')';
+        if (hint) { hint.classList.add('is-error'); hint.textContent = msg + '.'; }
+        toast(msg, 'warn', 4500);
+      };
+      recog.onend = function () { listening = false; setMicUi(false); };
+      recog.start();
+    } catch (e) { listening = false; setMicUi(false); toast('Не удалось запустить голосовой ввод', 'warn'); }
+  }
+
+  function bindEvents() {
+    var smartForm = $('#smart-form'); if (smartForm) smartForm.addEventListener('submit', handleSmartSubmit);
+    var mic = $('#btn-mic'); if (mic) mic.addEventListener('click', toggleMic);
+    Array.prototype.forEach.call(document.querySelectorAll('.chip[data-example]'), function (ch) {
+      ch.addEventListener('click', function () { var inp = $('#smart-input'); if (!inp) return; inp.value = ch.getAttribute('data-example') || ''; inp.focus(); });
+    });
+    var prev = $('#preview'); if (prev) { prev.addEventListener('input', onPreviewEdit); prev.addEventListener('change', onPreviewEdit); }
+    var tabs = $('#tabs'); if (tabs) tabs.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('.tab') : null;
+      if (b && b.getAttribute('data-tab')) { switchTab(b.getAttribute('data-tab')); }
+    });
+    document.addEventListener('click', function (e) {
+      var el = e.target.closest ? e.target.closest('[data-action]') : null; if (!el) return;
+      var a = el.getAttribute('data-action'), id = el.getAttribute('data-id');
+      if (a === 'toggle-task') toggleTask(id);
+      else if (a === 'del-task') delTask(id);
+      else if (a === 'buy-shop') openPurchase(id);
+      else if (a === 'del-shop') delShopping(id);
+      else if (a === 'del-meal') delMeal(id);
+      else if (a === 'del-expense') delExpense(id);
+      else if (a === 'modal-close') closeModal();
+      else if (a === 'modal-confirm') confirmPurchase();
+      else if (a === 'goto') { switchTab(el.getAttribute('data-tab')); scrollToTabs(); }
+      else if (a === 'preview-confirm') confirmPreview();
+      else if (a === 'preview-cancel') cancelPreview();
+      else if (a === 'preview-del-item') previewDelItem(Number(el.getAttribute('data-idx')));
+    });
+    var taskForm = $('#task-form'); if (taskForm) taskForm.addEventListener('submit', addTaskFromForm);
+    var shopForm = $('#shop-form'); if (shopForm) shopForm.addEventListener('submit', addShoppingFromForm);
+    var foodForm = $('#food-form'); if (foodForm) foodForm.addEventListener('submit', addFoodFromForm);
+    var expForm = $('#expense-form'); if (expForm) expForm.addEventListener('submit', addExpenseFromForm);
+    var wb = $('#btn-weight'); if (wb) wb.addEventListener('click', saveWeight);
+    var wi = $('#weight-input'); if (wi) wi.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); saveWeight(); } });
+    var fd = $('#food-date'); if (fd) fd.addEventListener('change', function () { if (fd.value) { ui.foodDate = fd.value; renderFood(); } else fd.value = ui.foodDate; });
+    var fm = $('#fin-month'); if (fm) fm.addEventListener('change', function () { if (fm.value) { ui.finMonth = fm.value; renderFinance(); } else fm.value = ui.finMonth; });
+    var pf = $('#profile-form'); if (pf) {
+      pf.addEventListener('submit', function (e) { e.preventDefault(); saveProfile(); });
+      pf.addEventListener('input', renderSettingsPreview);
+      pf.addEventListener('change', renderSettingsPreview);
+    }
+    var sp = $('#btn-save-profile'); if (sp) sp.addEventListener('click', saveProfile);
+    var rp = $('#btn-recalc'); if (rp) rp.addEventListener('click', renderSettingsPreview);
+    var ex = $('#btn-export'); if (ex) ex.addEventListener('click', exportData);
+    var imp = $('#import-file'); if (imp) imp.addEventListener('change', function () { if (imp.files && imp.files[0]) importData(imp.files[0]); });
+    var dm = $('#btn-demo'); if (dm) dm.addEventListener('click', loadDemo);
+    var rs = $('#btn-reset'); if (rs) rs.addEventListener('click', resetAll);
+    var modal = $('#modal'); if (modal) modal.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target && e.target.id === 'm-price') { e.preventDefault(); confirmPurchase(); }
+      else if (e.key === 'Escape') closeModal();
+    });
+    document.addEventListener('keydown', function (e) {
+      var m = $('#modal'), p = $('#preview');
+      if (e.key === 'Escape' && p && !p.hidden && (!m || m.hidden) && !(e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName))) cancelPreview();
+    });
+    var nb = $('#btn-notify'); if (nb) nb.addEventListener('click', enableNotifications);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) { tickReminders(); } });
+    window.addEventListener('online', refreshAiStatus);
+  }
+
+  function init() {
+    state = loadState();
+    ui = { tab: 'today', foodDate: todayKey(), finMonth: C.monthKey(new Date()) };
+    buildStaticOptions();
+    fillSettingsForm();
+    bindEvents();
+    renderAll();
+    renderPreview();
+    updateNotifyBtn();
+    refreshAiStatus();
+    tickReminders();
+    setInterval(tickReminders, 15000);
+    try {
+      if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('./sw.js').catch(function () {});
+    } catch (e) {}
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();

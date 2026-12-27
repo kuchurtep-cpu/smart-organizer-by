@@ -1,0 +1,16 @@
+# Секреты и локальное окружение
+.env
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Система и редакторы
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Логи и временные файлы
+*.log
+node_modules/

@@ -1,0 +1,238 @@
+/* Запуск: node tests/core.test.js (Node 18+, без зависимостей) */
+const assert = require('node:assert/strict');
+const CORE = require('../docs/core.js');
+const P = require('../docs/products.js');
+const PARSER = require('../docs/parser.js');
+let passed = 0;
+function test(name, fn) { try { fn(); passed++; console.log('  ok  ' + name); } catch (e) { console.error('FAIL  ' + name + '\n      ' + e.message); process.exitCode = 1; } }
+const NOW = new Date(2026, 11, 27, 14, 0, 0); // 27.12.2026 14:00 локально
+function parse(t, now) { return PARSER.parseText(t, now || NOW); }
+
+console.log('Деньги');
+test('toKop: строки и числа', () => {
+  assert.equal(CORE.toKop('2,50'), 250); assert.equal(CORE.toKop('2.5'), 250); assert.equal(CORE.toKop('15'), 1500);
+  assert.equal(CORE.toKop(2.5), 250); assert.equal(CORE.toKop(''), 0); assert.equal(CORE.toKop('0,05'), 5);
+  assert.equal(CORE.toKop('1 234,56'), 123456);
+});
+test('fmtBYN', () => { assert.equal(CORE.fmtBYN(250), '2,50 BYN'); assert.equal(CORE.fmtBYN(5), '0,05 BYN'); assert.equal(CORE.fmtBYN(123456), '1234,56 BYN'); });
+
+console.log('Нормы КБЖУ (Миффлин–Сан Жеор)');
+test('мужчина 30 лет, 180 см, 80 кг, 1.55', () => {
+  const n = CORE.calcNutrition({ sex: 'male', age: 30, height: 180, weight: 80, activity: 1.55, goal: 'maintain' });
+  assert.equal(n.bmr, 1780); assert.equal(n.tdee, 2759); assert.equal(n.kcal, 2760);
+  assert.equal(n.protein, 112); assert.equal(n.fat, 72); assert.equal(n.carbs, 416);
+});
+test('женщина 30 лет, 165 см, 60 кг, 1.375', () => {
+  const n = CORE.calcNutrition({ sex: 'female', age: 30, height: 165, weight: 60, activity: 1.375, goal: 'maintain' });
+  assert.equal(n.bmr, 1320); assert.equal(n.tdee, 1815); assert.equal(n.kcal, 1820);
+  assert.equal(n.protein, 84); assert.equal(n.fat, 54); assert.equal(n.carbs, 250);
+  assert.equal(n.norms.Fe, 18); assert.equal(n.norms.C, 90);
+});
+test('похудение −15% и белок 1,6 г/кг', () => {
+  const n = CORE.calcNutrition({ sex: 'male', age: 30, height: 180, weight: 80, activity: 1.55, goal: 'lose' });
+  assert.equal(n.kcal, 2350); assert.equal(n.protein, 128); assert.equal(n.fat, 72);
+  assert.equal(n.carbs, 298);
+});
+test('беременность: дефицит отключается', () => {
+  const n = CORE.calcNutrition({ sex: 'female', age: 28, height: 168, weight: 62, activity: 1.375, goal: 'lose', special: 'pregnant' });
+  assert.equal(n.goalApplied, 'maintain'); assert.ok(n.warnings.length >= 1);
+});
+test('ИМТ < 18.5: похудение отключается', () => {
+  const n = CORE.calcNutrition({ sex: 'female', age: 22, height: 170, weight: 50, activity: 1.2, goal: 'lose' });
+  assert.ok(n.bmi < 18.5); assert.equal(n.goalApplied, 'maintain'); assert.equal(n.kcal, n.tdee);
+});
+test('пол калорий не ниже безопасного минимума', () => {
+  const n = CORE.calcNutrition({ sex: 'female', age: 60, height: 150, weight: 45, activity: 1.2, goal: 'lose' });
+  assert.ok(n.kcal >= 1110, 'калории: ' + n.kcal); assert.ok(n.warnings.length >= 1);
+  const n2 = CORE.calcNutrition({ sex: 'female', age: 35, height: 150, weight: 50, activity: 1.2, goal: 'lose' });
+  assert.equal(n2.kcal, 1200); assert.ok(n2.warnings.some(w => w.indexOf('минимум') !== -1), JSON.stringify(n2.warnings));
+});
+test('нормы витаминов зависят от пола/возраста', () => {
+  const m = CORE.calcNutrition({ sex: 'male', age: 35 }).norms, f = CORE.calcNutrition({ sex: 'female', age: 35 }).norms, f60 = CORE.calcNutrition({ sex: 'female', age: 70 }).norms;
+  assert.equal(m.D, 15); assert.equal(m.B12, 2.4); assert.equal(m.Fe, 10); assert.equal(m.Ca, 1000);
+  assert.equal(f.Fe, 18); assert.equal(f60.Fe, 10); assert.equal(f60.Ca, 1200);
+});
+
+console.log('Бюджет');
+test('дневной лимит из месячного', () => {
+  const p = { monthlyBudget: '3100' };
+  assert.equal(CORE.dailyBudgetKop(p, new Date(2026, 11, 27)), 10000); // декабрь: 31 день
+  assert.equal(CORE.dailyBudgetKop({ monthlyBudget: '3100', dailyBudget: '80' }, new Date(2026, 11, 27)), 8000);
+});
+test('статистика месяца', () => {
+  const ex = [
+    { amountKop: 500, category: 'Продукты', store: 'Евроопт', at: new Date(2026, 11, 1, 10).toISOString() },
+    { amountKop: 1500, category: 'Кафе и доставка', store: 'Другой', at: new Date(2026, 11, 27, 12).toISOString() },
+    { amountKop: 999, category: 'Транспорт', store: 'Другой', at: new Date(2026, 10, 15, 12).toISOString() }
+  ];
+  const s = CORE.monthStats(ex, { monthlyBudget: '3100' }, '2026-12');
+  assert.equal(s.spent, 2000); assert.equal(s.left, 308000); assert.equal(s.count, 2);
+  assert.equal(s.byCategory[0].name, 'Кафе и доставка'); assert.equal(s.byCategory[0].kop, 1500);
+  assert.equal(s.daysLeft, 5); assert.equal(s.avgPerDay, 74); assert.equal(s.count, 2);
+  assert.equal(s.list.length, 2); assert.equal(s.list[0].category, 'Кафе и доставка');
+});
+test('категории и магазины', () => {
+  assert.equal(CORE.detectCategory('такси домой'), 'Транспорт');
+  assert.equal(CORE.detectCategory('аптека', ''), 'Здоровье и аптека');
+  assert.equal(CORE.detectCategory('молоко', 'Евроопт'), 'Продукты');
+  assert.equal(CORE.findStore('купил в Копеечке'), 'Копеечка');
+  assert.equal(CORE.findStore('зашёл в Евроопт и Хит'), 'Евроопт');
+  assert.equal(CORE.findStore('просто текст'), '');
+});
+
+console.log('Справочник продуктов');
+test('целостность базы', () => {
+  assert.ok(P.products.length >= 110, 'продуктов: ' + P.products.length);
+  const names = new Set();
+  P.products.forEach(p => {
+    assert.ok(!names.has(p.name), 'дубль имени: ' + p.name); names.add(p.name);
+    CORE.SUM_KEYS.forEach(k => { assert.equal(typeof p.per100[k], 'number', p.name + '.' + k); assert.ok(p.per100[k] >= 0, p.name + '.' + k + ' < 0'); });
+    assert.ok(p.aliases.length >= 1, p.name);
+  });
+});
+test('поиск продукта по словоформам', () => {
+  assert.equal(PARSER.matchProduct('2 яйца').name, 'Яйцо куриное');
+  assert.equal(PARSER.matchProduct('куриной грудки').name, 'Куриная грудка (готовая)');
+  assert.equal(PARSER.matchProduct('200 г гречки').name, 'Гречка варёная');
+  assert.equal(PARSER.matchProduct('стакан кефира').name, 'Кефир 2,5%');
+  assert.equal(PARSER.matchProduct('кофе с молоком').name, 'Кофе с молоком без сахара');
+  assert.equal(PARSER.matchProduct('яблоко').name, 'Яблоко');
+  assert.equal(PARSER.matchProduct('творог 5%').name, 'Творог 5%');
+});
+
+console.log('Локальный парсер: расходы');
+test('Купил молоко в Евроопте за 2.50', () => {
+  const r = parse('Купил молоко в Евроопте за 2.50');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 2.5); assert.equal(r.store, 'Евроопт');
+  assert.equal(r.title, 'Молоко'); assert.equal(r.category, 'Продукты');
+});
+test('2 руб 50 коп', () => {
+  const r = parse('Купил хлеб в Копеечке за 2 руб 50 коп');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 2.5); assert.equal(r.store, 'Копеечка'); assert.equal(r.title, 'Хлеб');
+});
+test('Потратил 15 рублей на такси', () => {
+  const r = parse('Потратил 15 рублей на такси');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 15); assert.equal(r.category, 'Транспорт'); assert.equal(r.title, 'Такси');
+});
+test('Обед в кафе за 12,40', () => {
+  const r = parse('Обед в кафе за 12,40');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 12.4); assert.equal(r.category, 'Кафе и доставка');
+});
+test('Купил 2 литра молока за 5 рублей', () => {
+  const r = parse('Купил 2 литра молока за 5 рублей');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 5);
+});
+test('Купил молоко в Евроопте (без суммы) — черновик расхода без суммы', () => {
+  const r = parse('Купил молоко в Евроопте');
+  assert.equal(r.type, 'expense'); assert.equal(r.title, 'Молоко'); assert.equal(r.amount_byn, null); assert.equal(r.store, 'Евроопт'); assert.equal(r.category, 'Продукты');
+});
+test('Купил хлеб в Копеечке без суммы — расход, сумму попросит превью', () => {
+  const r = parse('Купил хлеб в Копеечке');
+  assert.equal(r.type, 'expense'); assert.equal(r.title, 'Хлеб'); assert.equal(r.amount_byn, null); assert.equal(r.store, 'Копеечка');
+});
+test('Обед в кафе за 15 рублей — расход, а не еда', () => {
+  const r = parse('Обед в кафе за 15 рублей');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 15); assert.equal(r.category, 'Кафе и доставка');
+});
+test('Молоко в Евроопте за 2.50 без глагола — расход', () => {
+  const r = parse('Молоко в Евроопте за 2.50');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 2.5); assert.equal(r.store, 'Евроопт'); assert.equal(r.title, 'Молоко');
+});
+
+console.log('Локальный парсер: питание');
+test('Съел 200г гречки', () => {
+  const r = parse('Съел 200г гречки');
+  assert.equal(r.type, 'food'); assert.equal(r.items.length, 1); assert.equal(r.items[0].name, 'Гречка варёная');
+  assert.equal(r.items[0].grams, 200); assert.equal(r.items[0].kcal, 220); assert.equal(r.meal_type, 'Обед');
+});
+test('Съел 2 яйца и гречку 200 г', () => {
+  const r = parse('Съел 2 яйца и гречку 200 г');
+  assert.equal(r.items.length, 2); assert.equal(r.items[0].name, 'Яйцо куриное'); assert.equal(r.items[0].grams, 110);
+  assert.equal(r.items[1].grams, 200); assert.equal(r.calories, 173 + 220);
+});
+test('Съел 150 г куриной грудки и 200 г риса', () => {
+  const r = parse('Съел 150 г куриной грудки и 200 г риса');
+  assert.equal(r.items.length, 2); assert.equal(r.items[0].name, 'Куриная грудка (готовая)');
+  assert.ok(Math.abs(r.items[0].kcal - 248) <= 1); assert.equal(r.items[1].kcal, 260); assert.equal(r.items[1].grams, 200);
+});
+test('Выпил стакан кефира', () => {
+  const r = parse('Выпил стакан кефира');
+  assert.equal(r.items[0].name, 'Кефир 2,5%'); assert.equal(r.items[0].grams, 200); assert.equal(r.meal_type, 'Обед');
+});
+test('На завтрак съел овсянку 250 г', () => {
+  const r = parse('На завтрак съел овсянку 250 г');
+  assert.equal(r.items[0].name, 'Овсянка на воде'); assert.equal(r.items[0].grams, 250); assert.equal(r.meal_type, 'Завтрак');
+});
+test('Съел банан и 2 ст.л. растительного масла', () => {
+  const r = parse('Съел банан и 2 ст.л. растительного масла');
+  assert.equal(r.items.length, 2); assert.equal(r.items[0].grams, 100); assert.equal(r.items[1].name, 'Масло растительное'); assert.equal(r.items[1].grams, 30);
+});
+test('Съел гречку с котлетой', () => {
+  const r = parse('Съел гречку с котлетой');
+  assert.equal(r.items.length, 2);
+});
+test('Неизвестный продукт → null', () => { assert.equal(parse('Съел 200 г волшебного зелья'), null); });
+test('Кофе с молоком не распадается на два продукта', () => {
+  const r = parse('Выпил кофе с молоком');
+  assert.equal(r.items.length, 1); assert.equal(r.items[0].grams, 200);
+});
+
+console.log('Локальный парсер: напоминания, покупки, задачи');
+test('Напомни в 18:30 купить хлеб в Копеечке', () => {
+  const r = parse('Напомни в 18:30 купить хлеб в Копеечке');
+  assert.equal(r.type, 'task'); assert.equal(r.title, 'Купить хлеб'); assert.equal(r.store, 'Копеечка');
+  const d = new Date(r.reminder_time); assert.equal(d.getDate(), 27); assert.equal(d.getHours(), 18); assert.equal(d.getMinutes(), 30);
+});
+test('Напомни в 9 утра — время уже прошло → завтра', () => {
+  const r = parse('Напомни в 9 утра позвонить врачу');
+  const d = new Date(r.reminder_time); assert.equal(d.getDate(), 28); assert.equal(d.getHours(), 9); assert.equal(r.title, 'Позвонить врачу');
+});
+test('Напомни завтра в 9 вечера выключить духовку', () => {
+  const r = parse('Напомни завтра в 9 вечера выключить духовку');
+  const d = new Date(r.reminder_time); assert.equal(d.getDate(), 28); assert.equal(d.getHours(), 21);
+});
+test('Напомни через 30 минут позвонить', () => {
+  const r = parse('Напомни через 30 минут позвонить');
+  assert.equal(new Date(r.reminder_time).getTime(), NOW.getTime() + 30 * 60000); assert.equal(r.title, 'Позвонить');
+});
+test('Напомни через 2 часа', () => {
+  const r = parse('Напомни через 2 часа выключить духовку');
+  assert.equal(new Date(r.reminder_time).getTime(), NOW.getTime() + 120 * 60000);
+});
+test('завтра в 9 позвонить врачу (без слова «напомни»)', () => {
+  const r = parse('завтра в 9 позвонить врачу');
+  assert.equal(r.type, 'task'); assert.ok(r.reminder_time); assert.equal(new Date(r.reminder_time).getHours(), 9);
+});
+test('Добавь в покупки молоко 2 л, хлеб и яйца 10 шт', () => {
+  const r = parse('Добавь в покупки молоко 2 л, хлеб и яйца 10 шт');
+  assert.equal(r.type, 'shopping'); assert.equal(r.items.length, 3);
+  assert.deepEqual([r.items[0].title, r.items[0].qty, r.items[0].unit], ['Молоко', 2, 'л']);
+  assert.deepEqual([r.items[1].title, r.items[1].qty, r.items[1].unit], ['Хлеб', 1, 'шт']);
+  assert.deepEqual([r.items[2].title, r.items[2].qty, r.items[2].unit], ['Яйца', 10, 'шт']);
+});
+test('Купить хлеб в Евроопте за 2,50', () => {
+  const r = parse('Купить хлеб в Евроопте за 2,50');
+  assert.equal(r.type, 'shopping'); assert.equal(r.store, 'Евроопт'); assert.equal(r.items[0].title, 'Хлеб'); assert.equal(r.items[0].price_byn, 2.5);
+});
+test('Задача по умолчанию', () => {
+  const r = parse('Позвонить маме');
+  assert.equal(r.type, 'task'); assert.equal(r.title, 'Позвонить маме'); assert.equal(r.reminder_time, null);
+});
+test('Пустая строка → null', () => { assert.equal(parse('   '), null); });
+
+console.log('Нормализация ответа ИИ');
+test('сырой ответ приводится к каноническому виду', () => {
+  const n = CORE.normalizeParsed({ type: 'expense', title: '  Молоко ', amount_byn: '2.50', store: 'евроопт', vitamins: { c: 5, iron: 1 } });
+  assert.equal(n.type, 'expense'); assert.equal(n.title, 'Молоко'); assert.equal(n.amount_byn, 2.5); assert.equal(n.store, 'Евроопт');
+  const f = CORE.normalizeParsed({ type: 'food', title: 'Гречка', weight_grams: 200, calories: 220, protein: 25, vitamins: { C: 0, D: 0, B12: 0, iron: 2.6 } });
+  assert.equal(f.weight_grams, 200); assert.equal(f.calories, 220); assert.equal(f.vitamins.iron, 2.6);
+  const s = CORE.normalizeParsed({ type: 'shopping', items: ['Молоко', { name: 'Хлеб', qty: '2', unit: 'шт' }] });
+  assert.equal(s.items.length, 2); assert.equal(s.items[1].qty, 2);
+  assert.throws(() => CORE.normalizeParsed({ type: 'hack' }));
+});
+test('reminder_time HH:MM → ближайшее будущее время', () => {
+  const n = CORE.normalizeParsed({ type: 'task', title: 'X', reminder_time: '13:00' }, NOW);
+  assert.equal(new Date(n.reminder_time).getDate(), 28);
+});
+
+console.log('\nПройдено тестов: ' + passed);
