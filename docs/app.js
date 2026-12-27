@@ -86,7 +86,7 @@
       if (mk.budget > 0) html += '<div class="dash-sub">В месяце: ' + C.fmtBYN(mk.spent) + ' из ' + C.fmtBYN(mk.budget) + '</div>';
     } else {
       html += '<div class="dash-big">— <small>лимит не задан</small></div>';
-      html += '<div class="dash-sub">Потрачено сегодня: ' + C.fmtBYN(spent) + '. <button class="link-btn" type="button" data-action="goto" data-tab="finance">Задать бюджет</button></div>';
+      html += '<div class="dash-sub">Потрачено сегодня: ' + C.fmtBYN(spent) + '. <button class="link-btn" type="button" data-action="goto" data-tab="settings">Задать бюджет</button></div>';
     }
     html += '</div>';
 
@@ -452,7 +452,7 @@
         else if (s.forecast <= s.budget) h += '<div class="fin-note">При текущем темпе экономия к бюджету составит ~' + C.fmtBYN(s.budget - s.forecast) + '. Так держать!</div>';
         else h += '<div class="fin-note fin-note--warn">При текущем темпе расходы превысят бюджет на ~' + C.fmtBYN(s.forecast - s.budget) + '. Ориентир: до ' + C.fmtBYN(s.safePerDay) + ' в день.</div>';
       } else {
-        h += '<div class="fin-note">Укажите месячный бюджет в настройках — покажем остаток, прогноз и безопасную сумму на день. <button class="link-btn" type="button" data-action="goto" data-tab="finance">К настройкам</button></div>';
+        h += '<div class="fin-note">Укажите месячный бюджет в настройках — покажем остаток, прогноз и безопасную сумму на день. <button class="link-btn" type="button" data-action="goto" data-tab="settings">К настройкам</button></div>';
       }
       sum.innerHTML = h;
     }
@@ -947,13 +947,13 @@
 
   /* ================= Навигация, уведомления, голос, запуск ================= */
   function switchTab(name) {
-    if (['today', 'shopping', 'food', 'finance'].indexOf(name) === -1) return;
+    if (['today', 'shopping', 'food', 'finance', 'settings'].indexOf(name) === -1) return;
     ui.tab = name;
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
       var on = b.getAttribute('data-tab') === name;
       b.classList.toggle('is-active', on); b.setAttribute('aria-selected', on ? 'true' : 'false');
     });
-    ['today', 'shopping', 'food', 'finance'].forEach(function (n) {
+    ['today', 'shopping', 'food', 'finance', 'settings'].forEach(function (n) {
       var p = document.getElementById('tab-' + n); if (!p) return;
       var on = n === name; p.hidden = !on; p.classList.toggle('is-active', on);
     });

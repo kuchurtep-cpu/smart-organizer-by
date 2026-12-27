@@ -70,10 +70,11 @@
     <section id="dashboard" class="dash" aria-label="Прогресс за сегодня"></section>
 
     <nav class="tabs" id="tabs" role="tablist" aria-label="Разделы">
-      <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="today">Сегодня</button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="shopping">Покупки <span class="tab-badge" id="badge-shopping" hidden>0</span></button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="food" aria-label="Питание и КБЖУ"><span class="tab-long">Питание и КБЖУ</span><span class="tab-short">Питание</span></button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="finance" aria-label="Финансы и настройки"><span class="tab-long">Финансы и настройки</span><span class="tab-short">Финансы</span></button>
+      <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="today"><span class="tab-icon" aria-hidden="true">📅</span>Сегодня</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="shopping"><span class="tab-icon" aria-hidden="true">🛒</span>Покупки <span class="tab-badge" id="badge-shopping" hidden>0</span></button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="food" aria-label="Питание и КБЖУ"><span class="tab-icon" aria-hidden="true">🍽️</span><span class="tab-long">Питание и КБЖУ</span><span class="tab-short">Питание</span></button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="finance" aria-label="Финансы"><span class="tab-icon" aria-hidden="true">💰</span>Финансы</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="settings" aria-label="Настройки"><span class="tab-icon" aria-hidden="true">⚙️</span>Настройки</button>
     </nav>
 
     <!-- СЕГОДНЯ -->
@@ -155,7 +156,7 @@
       </div>
     </section>
 
-    <!-- ФИНАНСЫ И НАСТРОЙКИ -->
+    <!-- ФИНАНСЫ -->
     <section id="tab-finance" class="tab-panel" role="tabpanel" hidden>
       <div class="grid-2">
         <div class="card">
@@ -185,7 +186,10 @@
           <div id="fin-list" class="list"></div>
         </div>
       </div>
+    </section>
 
+    <!-- НАСТРОЙКИ -->
+    <section id="tab-settings" class="tab-panel" role="tabpanel" hidden>
       <div class="card" id="settings">
         <div class="card-head"><h2>Профиль и настройки</h2><span class="muted">хранятся только в вашем браузере</span></div>
         <form id="profile-form" class="form-grid" autocomplete="off">
