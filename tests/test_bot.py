@@ -67,6 +67,23 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(len(await s.list_tasks(1, done=0)), 1)
         run(go())
 
+    def test_upcoming_reminders_and_get_task(self):
+        async def go():
+            s = self.storage
+            tid = await s.add_task(1, "Позвонить врачу", "2026-12-28T09:00:00", "2026-12-27T10:00:00")
+            await s.add_task(1, "Без времени", None, "2026-12-27T10:00:00")
+            await s.add_task(1, "Просрочено", "2026-12-27T08:00:00", "2026-12-27T07:00:00")
+            await s.add_task(2, "Чужое", "2026-12-28T09:30:00", "2026-12-27T10:00:00")
+            upcoming = await s.upcoming_reminders(1, "2026-12-27T10:00:00")
+            self.assertEqual([r["id"] for r in upcoming], [tid])
+            row = await s.get_task(1, tid)
+            self.assertEqual(row["title"], "Позвонить врачу")
+            self.assertIsNone(await s.get_task(2, tid))  # чужое дело не видно
+            await s.complete_task(1, tid)
+            self.assertEqual(len(await s.upcoming_reminders(1, "2026-12-27T10:00:00")), 0)
+            self.assertEqual((await s.get_task(1, tid))["done"], 1)
+        run(go())
+
     def test_shopping_buy_and_price(self):
         async def go():
             s = self.storage
@@ -196,8 +213,40 @@ class MainHelpersTests(unittest.TestCase):
         for bad in (None, "", "abc", 0, -5, float("nan"), float("inf")):
             self.assertIsNone(main._positive_amount(bad))
         # main.py импортируется без ошибок, обработчики команд зарегистрированы
-        self.assertGreaterEqual(len(main.router.message.handlers), 8)
+        self.assertGreaterEqual(len(main.router.message.handlers), 10)
         self.assertEqual(len(main.router.callback_query.handlers), 1)
+
+    def test_schedule_row_restore_and_cancel(self):
+        import config
+        import main
+        from reminders import ReminderScheduler
+
+        async def go():
+            async def cb(uid, tid, title):
+                pass
+
+            sched = ReminderScheduler("Europe/Minsk")
+            sched.start(cb)
+            try:
+                cfg = config.Config(tz_name="Europe/Minsk", tz=TZ)
+                future = datetime.now(TZ) + timedelta(hours=1)
+                # будущее наивное время из SQLite -> ставится в планировщик
+                self.assertTrue(main._schedule_row(sched, cfg, 1, {
+                    "id": 7, "title": "Позвонить", "remind_at": future.replace(tzinfo=None).isoformat()}))
+                self.assertTrue(sched.has_job(7))
+                # закрытие дела снимает напоминание
+                self.assertTrue(sched.cancel(7))
+                self.assertFalse(sched.has_job(7))
+                self.assertFalse(sched.cancel(7))  # повторно — не ошибка
+                # прошлое и мусор не планируются
+                self.assertFalse(main._schedule_row(sched, cfg, 1, {
+                    "id": 8, "title": "Старое", "remind_at": (datetime.now(TZ) - timedelta(hours=1)).isoformat()}))
+                self.assertFalse(main._schedule_row(sched, cfg, 1, {"id": 9, "title": "Битое", "remind_at": "не время"}))
+                self.assertFalse(main._schedule_row(sched, cfg, 1, {"id": 10, "title": "Пустое", "remind_at": None}))
+            finally:
+                sched.shutdown()
+
+        run(go())
 
 
 class AIBridgeTests(unittest.TestCase):
@@ -240,6 +289,92 @@ class ReminderCatchupTests(unittest.TestCase):
         send, mark = sched.catchup(rows, now, 24.0)
         self.assertEqual([r["id"] for r in send], [1])
         self.assertEqual(sorted(r["id"] for r in mark), [2, 3, 4])
+
+
+class FakeUser:
+    def __init__(self, uid: int):
+        self.id = uid
+
+
+class FakeMessage:
+    """Минимальная заглушка сообщения Telegram для прямого вызова обработчиков."""
+
+    def __init__(self, uid: int, text: str = ""):
+        self.from_user = FakeUser(uid)
+        self.text = text
+        self.answers: list[str] = []
+
+    async def answer(self, text: str, **kwargs) -> None:
+        self.answers.append(text)
+
+
+class FakeSched:
+    def __init__(self):
+        self.cancelled: list[int] = []
+
+    def cancel(self, task_id: int) -> bool:
+        self.cancelled.append(task_id)
+        return True
+
+
+class TaskCommandsTests(unittest.TestCase):
+    def test_tasks_and_done_handlers(self):
+        from aiogram.filters import CommandObject
+        from config import Config
+        import main
+
+        async def go():
+            tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+            tmp.close()
+            s = Storage(tmp.name)
+            await s.open()
+            try:
+                cfg = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,))
+                tid = await s.add_task(1, "Позвонить <врачу>", "2026-12-28T09:00:00", "2026-12-27T10:00:00")
+                other = await s.add_task(2, "Чужое", None, "2026-12-27T10:00:00")
+                sched = FakeSched()
+
+                # /tasks: номер, экранированный заголовок, подсказка про /done
+                m = FakeMessage(1)
+                await main.cmd_tasks(m, s, cfg)
+                self.assertIn(f"#{tid}", m.answers[0])
+                self.assertIn("&lt;врачу&gt;", m.answers[0])
+                self.assertIn("/done", m.answers[0])
+
+                # /done без номера — подсказка, напоминания не трогаем
+                m = FakeMessage(1)
+                await main.cmd_done(m, s, sched, cfg, CommandObject(command="done", args=None))
+                self.assertIn("Формат", m.answers[0])
+                self.assertEqual(sched.cancelled, [])
+
+                # чужое дело закрыть нельзя
+                m = FakeMessage(1)
+                await main.cmd_done(m, s, sched, cfg, CommandObject(command="done", args=str(other)))
+                self.assertIn("не найдено", m.answers[0])
+                self.assertEqual((await s.get_task(2, other))["done"], 0)
+
+                # своё дело закрывается, напоминание снимается; видны «#id» и «,», и несуществующий номер
+                m = FakeMessage(1)
+                await main.cmd_done(m, s, sched, cfg, CommandObject(command="done", args=f"#{tid}, 999"))
+                self.assertIn(f"✅ #{tid} выполнено", m.answers[0])
+                self.assertIn("#999 — дело не найдено", m.answers[0])
+                self.assertEqual(sched.cancelled, [tid])
+                self.assertEqual((await s.get_task(1, tid))["done"], 1)
+
+                # повторное закрытие
+                m = FakeMessage(1)
+                await main.cmd_done(m, s, sched, cfg, CommandObject(command="done", args=str(tid)))
+                self.assertIn("уже выполнено", m.answers[0])
+
+                # постороннему пользователю доступ закрыт
+                m = FakeMessage(3)
+                await main.cmd_tasks(m, s, cfg)
+                self.assertIn("персональный", m.answers[0])
+            finally:
+                await s.close()
+                os.unlink(tmp.name)
+
+        run(go())
 
 
 if __name__ == "__main__":

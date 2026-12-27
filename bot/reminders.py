@@ -11,6 +11,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Awaitable, Callable
 
+from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.date import DateTrigger
 
@@ -48,6 +49,19 @@ class ReminderScheduler:
             args=[user_id, task_id, title], id=f"task-{task_id}",
             replace_existing=True, misfire_grace_time=300,
         )
+        return True
+
+    def has_job(self, task_id: int) -> bool:
+        return self._started and self._scheduler.get_job(f"task-{task_id}") is not None
+
+    def cancel(self, task_id: int) -> bool:
+        """Снимает запланированное напоминание (например, дело закрыли раньше срока)."""
+        if not self._started:
+            return False
+        try:
+            self._scheduler.remove_job(f"task-{task_id}")
+        except JobLookupError:
+            return False
         return True
 
     async def _fire(self, user_id: int, task_id: int, title: str) -> None:

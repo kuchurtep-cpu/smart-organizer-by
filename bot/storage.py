@@ -127,6 +127,10 @@ class Storage:
         ) as cur:
             return await cur.fetchall()
 
+    async def get_task(self, user_id: int, task_id: int) -> aiosqlite.Row | None:
+        async with self.db.execute("SELECT * FROM tasks WHERE id=? AND user_id=?", (task_id, user_id)) as cur:
+            return await cur.fetchone()
+
     async def complete_task(self, user_id: int, task_id: int) -> bool:
         cur = await self.db.execute("UPDATE tasks SET done=1 WHERE id=? AND user_id=?", (task_id, user_id))
         await self.db.commit()
@@ -137,6 +141,18 @@ class Storage:
         async with self.db.execute(
             "SELECT * FROM tasks WHERE user_id=? AND done=0 AND reminded=0 AND remind_at IS NOT NULL AND remind_at<=?",
             (user_id, before_iso),
+        ) as cur:
+            return await cur.fetchall()
+
+    async def upcoming_reminders(self, user_id: int, after_iso: str) -> list[aiosqlite.Row]:
+        """Несделанные дела с напоминанием позже after_iso и ещё не отправленные.
+
+        Нужны при старте бота: задачи APScheduler живут в памяти, и после рестарта
+        будущие напоминания нужно поставить заново по данным из SQLite.
+        """
+        async with self.db.execute(
+            "SELECT * FROM tasks WHERE user_id=? AND done=0 AND reminded=0 AND remind_at IS NOT NULL AND remind_at>?",
+            (user_id, after_iso),
         ) as cur:
             return await cur.fetchall()
 

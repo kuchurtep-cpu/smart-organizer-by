@@ -1,7 +1,7 @@
 """Telegram-бот SmartLife BY — личный органайзер в мессенджере.
 
 Запуск:  python main.py   (нужен BOT_TOKEN в bot/.env, см. .env.example)
-Команды: /start /help /today /list /bought /spent /ate /report
+Команды: /start /help /today /tasks /done /list /bought /spent /ate /report
 Свободный текст -> ИИ/локальный разбор -> черновик с кнопками «Записать»/«Отмена».
 
 Данные — в SQLite (bot/smartlife_bot.db). Бот персональный: доступ только у
@@ -63,8 +63,9 @@ async def cmd_start(message: Message, storage: Storage, cfg: Config) -> None:
         "• «Съел 2 яйца и 200 г гречки» → питание и КБЖУ\n"
         "• «Напомни в 18:30 купить хлеб» → дело с напоминанием\n"
         "• «Добавь в покупки молоко 2 л» → список покупок\n\n"
-        "Команды: /today — сегодня, /list — покупки, /bought &lt;название&gt; — куплено,\n"
-        "/spent &lt;сумма&gt; — расход, /ate &lt;еда&gt;, /report — итог месяца, /help — справка.\n\n"
+        "Команды: /today — сегодня, /tasks — все дела, /done &lt;номер&gt; — закрыть дело,\n"
+        "/list — покупки, /bought &lt;название&gt; — куплено, /spent &lt;сумма&gt; — расход,\n"
+        "/ate &lt;еда&gt;, /report — итог месяца, /help — справка.\n\n"
         "Каждая запись появляется только после вашего подтверждения (✅/❌)."
     )
 
@@ -79,6 +80,8 @@ async def cmd_help(message: Message, storage: Storage, cfg: Config) -> None:
         "Если задан BACKEND_URL, разбор делает ИИ; иначе — локальный парсер (проще).\n\n"
         "<b>Команды:</b>\n"
         "/today — дела, питание и расходы за сегодня\n"
+        "/tasks — все активные дела с номерами\n"
+        "/done &lt;номер&gt; — закрыть дело (и снять его напоминание)\n"
         "/list — список покупок\n"
         "/bought &lt;название&gt; — отметить купленным (запомнит цену)\n"
         "/spent &lt;сумма&gt; [категория] — быстрый расход\n"
@@ -187,6 +190,17 @@ async def on_confirm(callback: CallbackQuery, storage: Storage, sched: ReminderS
     await callback.answer("Записано")
 
 
+def _schedule_row(sched: ReminderScheduler, cfg: Config, user_id: int, row) -> bool:
+    """Ставит напоминание по строке задачи (id, title, remind_at). False — если время в прошлом/битое."""
+    try:
+        dt = datetime.fromisoformat(str(row["remind_at"]).replace(" ", "T"))
+    except (TypeError, ValueError):
+        return False
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=cfg.tz)
+    return sched.schedule(user_id, row["id"], row["title"], dt)
+
+
 async def _save_draft(draft: dict, user_id: int, now: datetime, storage: Storage,
                       sched: ReminderScheduler, cfg: Config) -> str:
     t = draft.get("type", "task")
@@ -230,13 +244,8 @@ async def _save_draft(draft: dict, user_id: int, now: datetime, storage: Storage
     task_id = await storage.add_task(user_id, title, remind_at, now_iso)
     scheduled = False
     if remind_at and sched is not None:
-        try:
-            dt = datetime.fromisoformat(str(remind_at).replace(" ", "T"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=cfg.tz)
-            scheduled = sched.schedule(user_id, task_id, title, dt)
-        except ValueError:
-            pass
+        scheduled = _schedule_row(sched, cfg, user_id,
+                                 {"id": task_id, "title": title, "remind_at": remind_at})
     if scheduled:
         return f"📌 Дело записано, напомню: {html.escape(str(remind_at).replace('T', ' '))}"
     return "📌 Дело записано (без напоминания)"
@@ -260,7 +269,8 @@ async def cmd_today(message: Message, storage: Storage, cfg: Config) -> None:
         lines.append("<b>Дела:</b>")
         for r in tasks[:20]:
             mark = "🔔 " if r["remind_at"] else ""
-            lines.append(f"• {mark}{html.escape(r['title'])}" + (f" — {r['remind_at'][11:16]}" if r["remind_at"] else ""))
+            lines.append(f"• #{r['id']} {mark}{html.escape(r['title'])}" + (f" — {r['remind_at'][11:16]}" if r["remind_at"] else ""))
+        lines.append("Закрыть дело: /done &lt;номер&gt;")
     else:
         lines.append("<b>Дела:</b> нет активных")
     if meals:
@@ -277,6 +287,69 @@ async def cmd_today(message: Message, storage: Storage, cfg: Config) -> None:
             lines.append(f"• {fmt_byn(r['amount_kopeks'])} — {html.escape(r['title'] or r['category'])}")
     else:
         lines.append("\n<b>Расходы:</b> сегодня трат не было")
+    await message.answer("\n".join(lines))
+
+
+@router.message(Command("tasks"))
+async def cmd_tasks(message: Message, storage: Storage, cfg: Config) -> None:
+    if not await _check_access(message, storage, cfg):
+        return
+    user_id = message.from_user.id
+    rows = await storage.list_tasks(user_id, done=0)
+    if not rows:
+        await message.answer("📌 Активных дел нет.")
+        return
+    now = datetime.now(cfg.tz)
+    lines = ["📌 <b>Активные дела</b>", ""]
+    for r in rows:
+        when = ""
+        overdue = False
+        if r["remind_at"]:
+            try:
+                dt = datetime.fromisoformat(str(r["remind_at"]).replace(" ", "T"))
+            except (TypeError, ValueError):
+                dt = None
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=cfg.tz)
+                overdue = dt < now
+                when = f" — {dt.strftime('%d.%m %H:%M')}"
+        mark = "⚠️ " if overdue else ""
+        lines.append(f"• #{r['id']} {mark}{html.escape(r['title'])}{when}")
+    lines.append("\nЗакрыть дело: /done &lt;номер&gt; (можно несколько: /done 3 5)")
+    await message.answer("\n".join(lines))
+
+
+@router.message(Command("done"))
+async def cmd_done(message: Message, storage: Storage, sched: ReminderScheduler, cfg: Config,
+                   command: CommandObject) -> None:
+    if not await _check_access(message, storage, cfg):
+        return
+    ids: list[int] = []
+    for part in (command.args or "").replace(",", " ").split():
+        try:
+            task_id = int(part.lstrip("#"))
+        except ValueError:
+            continue
+        if task_id > 0 and task_id not in ids:
+            ids.append(task_id)
+    if not ids:
+        await message.answer("Формат: /done &lt;номер&gt;, например /done 3. Номера дел — в /tasks или /today.")
+        return
+    user_id = message.from_user.id
+    lines = []
+    for task_id in ids[:20]:
+        row = await storage.get_task(user_id, task_id)
+        if row is None:
+            lines.append(f"• #{task_id} — дело не найдено")
+        elif row["done"]:
+            lines.append(f"• #{task_id} — уже выполнено")
+        else:
+            await storage.complete_task(user_id, task_id)
+            sched.cancel(task_id)
+            lines.append(f"✅ #{task_id} выполнено: {html.escape(row['title'])}")
+    if len(ids) > 20:
+        lines.append(f"…и ещё {len(ids) - 20} номеров — обработаны только первые 20.")
     await message.answer("\n".join(lines))
 
 
@@ -385,7 +458,8 @@ _storage_ref: Storage | None = None
 
 
 async def _catchup(bot: Bot, storage: Storage, sched: ReminderScheduler, cfg: Config) -> None:
-    """При старте: догоняет пропущенные напоминания (не старше CATCHUP_HOURS)."""
+    """При старте: догоняет пропущенные напоминания (не старше CATCHUP_HOURS)
+    и заново ставит будущие (APScheduler-задачи после рестарта в памяти пусты)."""
     if cfg.allowed_user_ids:
         user_ids = list(cfg.allowed_user_ids)
     else:
@@ -402,6 +476,14 @@ async def _catchup(bot: Bot, storage: Storage, sched: ReminderScheduler, cfg: Co
             await storage.mark_reminded(row["id"])
         if send:
             log.info("Догнано напоминаний: %s", len(send))
+    # Будущие напоминания после рестарта: задачи APScheduler живут в памяти, ставим их заново
+    restored = 0
+    for uid in user_ids:
+        for row in await storage.upcoming_reminders(uid, before):
+            if _schedule_row(sched, cfg, uid, row):
+                restored += 1
+    if restored:
+        log.info("Восстановлено будущих напоминаний: %s", restored)
 
 
 async def main() -> None:
