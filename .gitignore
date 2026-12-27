@@ -14,3 +14,9 @@ Thumbs.db
 # Логи и временные файлы
 *.log
 node_modules/
+
+# Базы данных Telegram-бота
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

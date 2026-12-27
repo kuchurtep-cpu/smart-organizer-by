@@ -49,6 +49,22 @@ jobs:
       - name: Тесты API (17 тестов)
         run: python tests/test_backend.py
 
+  bot:
+    name: Тесты Telegram-бота (storage, парсер, напоминания)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: bot/requirements.txt
+      - name: Установка зависимостей
+        run: pip install -r bot/requirements.txt
+      - name: Тесты бота (17 тестов)
+        run: python tests/test_bot.py
+
   sw-cache:
     name: Проверка версии кэша service worker
     runs-on: ubuntu-latest
