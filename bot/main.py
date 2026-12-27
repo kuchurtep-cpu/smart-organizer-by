@@ -5,7 +5,8 @@
 Свободный текст -> ИИ/локальный разбор -> черновик с кнопками «Записать»/«Отмена».
 
 Данные — в SQLite (bot/smartlife_bot.db). Бот персональный: доступ только у
-ID из ALLOWED_USER_IDS; если список пуст, первым регистрируется через /start.
+ID из ALLOWED_USER_IDS; если список пуст, доступ получает только самый первый
+пользователь, написавший /start (bootstrap), остальные получают отказ.
 """
 from __future__ import annotations
 
@@ -53,9 +54,21 @@ async def _check_access(message: Message, storage: Storage, cfg: Config) -> bool
 async def cmd_start(message: Message, storage: Storage, cfg: Config) -> None:
     user_id = message.from_user.id if message.from_user else 0
     username = message.from_user.username if message.from_user else None
+    if cfg.allowed_user_ids:
+        allowed = user_id in cfg.allowed_user_ids
+    else:
+        # Bootstrap: только самый первый пользователь, пока ALLOWED_USER_IDS пуст
+        allowed = await storage.is_allowed(user_id, ()) or not await storage.has_users()
+    if not allowed:
+        # Чужих не регистрируем и не раскрываем данные — только подсказка с их ID
+        await message.answer(
+            "⛔️ Этот бот персональный и уже настроен на другого владельца.\n"
+            f"Ваш ID: <code>{user_id}</code> — попросите владельца добавить его в ALLOWED_USER_IDS (bot/.env)."
+        )
+        return
     is_new = await storage.add_user(user_id, username, now_local_iso(cfg.tz))
-    if is_new and not cfg.allowed_user_ids:
-        log.info("Зарегистрирован первый пользователь user_id=%s", user_id)
+    if is_new:
+        log.info("Зарегистрирован пользователь user_id=%s", user_id)
     await message.answer(
         "👋 <b>Умный день · SmartLife BY</b>\n\n"
         "Просто пишите фразы обычным языком — бот разложит их по разделам:\n"

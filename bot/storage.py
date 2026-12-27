@@ -103,12 +103,18 @@ class Storage:
         await self.db.commit()
         return cur.rowcount > 0
 
+    async def has_users(self) -> bool:
+        async with self.db.execute("SELECT 1 FROM users LIMIT 1") as cur:
+            return await cur.fetchone() is not None
+
     async def is_allowed(self, user_id: int, allowed: tuple[int, ...]) -> bool:
         if allowed:
             return user_id in allowed
-        # Белый список пуст: доступ только у тех, кто уже зарегистрирован через /start.
-        async with self.db.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)) as cur:
-            return await cur.fetchone() is not None
+        # Белый список пуст (bootstrap): доступ только у самого первого зарегистрированного.
+        # Остальные пользователи, даже если оказались в таблице users, доступа не получают.
+        async with self.db.execute("SELECT user_id FROM users ORDER BY created_at, rowid LIMIT 1") as cur:
+            row = await cur.fetchone()
+        return row is not None and row[0] == user_id
 
     # --- дела и напоминания ---
 

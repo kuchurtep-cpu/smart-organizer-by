@@ -42,9 +42,15 @@ class StorageTests(unittest.TestCase):
         async def go():
             s = self.storage
             self.assertFalse(await s.is_allowed(111, ()))          # пустой список — доступа нет
+            self.assertFalse(await s.has_users())
             self.assertTrue(await s.add_user(111, "vasya", "2026-12-27T10:00:00"))
             self.assertFalse(await s.add_user(111, "vasya", "2026-12-27T10:00:00"))  # дубль
+            self.assertTrue(await s.has_users())
             self.assertTrue(await s.is_allowed(111, ()))            # теперь разрешён
+            # в bootstrap-режиме (ALLOWED_USER_IDS пуст) доступ только у первого зарегистрированного
+            await s.add_user(333, "stranger", "2026-12-27T10:05:00")
+            self.assertTrue(await s.is_allowed(111, ()))
+            self.assertFalse(await s.is_allowed(333, ()))
             self.assertFalse(await s.is_allowed(222, ()))
             self.assertTrue(await s.is_allowed(222, (222, 333)))   # явный белый список
             self.assertFalse(await s.is_allowed(111, (222,)))
@@ -294,6 +300,7 @@ class ReminderCatchupTests(unittest.TestCase):
 class FakeUser:
     def __init__(self, uid: int):
         self.id = uid
+        self.username = None
 
 
 class FakeMessage:
@@ -318,6 +325,45 @@ class FakeSched:
 
 
 class TaskCommandsTests(unittest.TestCase):
+    def test_start_bootstrap_only_first_user(self):
+        from config import Config
+        import main
+
+        async def go():
+            tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+            tmp.close()
+            s = Storage(tmp.name)
+            await s.open()
+            try:
+                cfg = Config(tz_name="Europe/Minsk", tz=TZ)  # ALLOWED_USER_IDS пуст
+                first = FakeMessage(1)
+                await main.cmd_start(first, s, cfg)
+                self.assertIn("Умный день", first.answers[0])
+                self.assertTrue(await s.is_allowed(1, ()))
+
+                # второй человек в bootstrap-режиме получает отказ и не регистрируется
+                second = FakeMessage(2)
+                await main.cmd_start(second, s, cfg)
+                self.assertIn("персональный", second.answers[0])
+                self.assertIn("<code>2</code>", second.answers[0])
+                self.assertFalse(await s.is_allowed(2, ()))
+
+                # явный белый список пускает только перечисленных ID
+                cfg2 = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(5,))
+                allowed_user = FakeMessage(5)
+                await main.cmd_start(allowed_user, s, cfg2)
+                self.assertIn("Умный день", allowed_user.answers[0])
+                self.assertTrue(await s.is_allowed(5, (5,)))
+                stranger = FakeMessage(6)
+                await main.cmd_start(stranger, s, cfg2)
+                self.assertIn("персональный", stranger.answers[0])
+                self.assertFalse(await s.is_allowed(6, (5,)))
+            finally:
+                await s.close()
+                os.unlink(tmp.name)
+
+        run(go())
+
     def test_tasks_and_done_handlers(self):
         from aiogram.filters import CommandObject
         from config import Config
