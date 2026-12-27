@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Умный день">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14b8a6"/>
+      <stop offset="0.55" stop-color="#0f766e"/>
+      <stop offset="1" stop-color="#0b4f4a"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fde68a"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <!-- Maskable / apple-touch: фон на весь квадрат без прозрачных углов, рисунок в safe zone -->
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <g transform="translate(51.2 51.2) scale(0.8)">
+    <circle cx="362" cy="150" r="58" fill="url(#sun)"/>
+    <g fill="none" stroke="#ffffff" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M150 270l58 62 150-164" stroke-width="46"/>
+    </g>
+    <g fill="#99f6e4" opacity="0.9">
+      <circle cx="118" cy="140" r="12"/>
+      <circle cx="168" cy="112" r="8"/>
+      <circle cx="104" cy="196" r="7"/>
+    </g>
+  </g>
+</svg>

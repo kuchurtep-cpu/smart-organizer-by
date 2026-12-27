@@ -12,10 +12,11 @@
  * это удаляет устаревшие записи из кэша браузера. Забыть поможет проверка
  * `node scripts/check-sw-cache.mjs <base-ref>` и job sw-cache в GitHub Actions.
  */
-const CACHE = 'smartlife-by-v2';
+const CACHE = 'smartlife-by-v3';
 const ASSETS = [
   './', './index.html', './style.css', './products.js', './core.js', './parser.js', './app.js',
-  './manifest.webmanifest', './icon.svg'
+  './manifest.webmanifest', './icon.svg',
+  './icon-192.png', './icon-512.png', './icon-maskable-512.png', './apple-touch-icon.png'
 ];
 
 self.addEventListener('install', (event) => {

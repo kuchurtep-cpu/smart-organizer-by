@@ -185,6 +185,20 @@ class LocalParserTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_app_url_env(self):
+        import config
+        old = os.environ.get("APP_URL")
+        try:
+            os.environ["APP_URL"] = "https://example.github.io/app/"
+            cfg = config.get_config()
+        finally:
+            if old is None:
+                os.environ.pop("APP_URL", None)
+            else:
+                os.environ["APP_URL"] = old
+        # хвостовой слэш срезан — ссылки в боте строятся предсказуемо
+        self.assertEqual(cfg.app_url, "https://example.github.io/app")
+
     def test_bad_env_falls_back(self):
         import config
         keys = ("TZ", "PARSE_TIMEOUT_SECONDS", "CATCHUP_HOURS", "DB_PATH")
@@ -251,6 +265,59 @@ class MainHelpersTests(unittest.TestCase):
                 self.assertFalse(main._schedule_row(sched, cfg, 1, {"id": 10, "title": "Пустое", "remind_at": None}))
             finally:
                 sched.shutdown()
+
+        run(go())
+
+
+class AppLinkTests(unittest.TestCase):
+    def test_install_url_and_helpers(self):
+        from config import Config
+        import main
+
+        # ?install=1 добавляется к ссылке на приложение
+        self.assertEqual(main._install_url("https://x.github.io/app"), "https://x.github.io/app?install=1")
+        self.assertEqual(main._install_url("https://x.github.io/app?a=1"), "https://x.github.io/app?a=1&install=1")
+
+        # без APP_URL клавиатура и html пустые — бот не падает
+        cfg_empty = Config(tz_name="Europe/Minsk", tz=TZ)
+        self.assertIsNone(main._app_keyboard(cfg_empty))
+        self.assertEqual(main._app_html(cfg_empty), "")
+
+        cfg = Config(tz_name="Europe/Minsk", tz=TZ, app_url="https://x.github.io/app")
+        kb = main._app_keyboard(cfg)
+        self.assertEqual(len(kb.inline_keyboard[0]), 2)
+        self.assertEqual(kb.inline_keyboard[0][0].url, "https://x.github.io/app")
+        self.assertEqual(kb.inline_keyboard[0][1].url, "https://x.github.io/app?install=1")
+        html_text = main._app_html(cfg)
+        self.assertIn("Умный день", html_text)
+        self.assertIn("install=1", html_text)
+
+    def test_app_command_access(self):
+        from config import Config
+        import main
+
+        class FakeStorage:
+            async def is_allowed(self, user_id, allowed):
+                return bool(allowed) and user_id in allowed
+
+        async def go():
+            s = FakeStorage()
+            cfg = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,),
+                         app_url="https://x.github.io/app")
+            # свой пользователь получает ссылку и клавиатуру
+            m = FakeMessage(1)
+            await main.cmd_app(m, s, cfg)
+            self.assertEqual(len(m.answers), 1)
+            self.assertIn("Умный день", m.answers[0])
+            # постороннему — отказ
+            m2 = FakeMessage(2)
+            await main.cmd_app(m2, s, cfg)
+            self.assertIn("персональный", m2.answers[0])
+            # без APP_URL — понятная подсказка, а не пустой ответ
+            cfg_empty = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,), app_url="")
+            m3 = FakeMessage(1)
+            await main.cmd_app(m3, s, cfg_empty)
+            self.assertIn("APP_URL", m3.answers[0])
 
         run(go())
 

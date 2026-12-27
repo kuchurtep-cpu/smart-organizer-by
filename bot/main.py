@@ -1,7 +1,7 @@
 """Telegram-бот SmartLife BY — личный органайзер в мессенджере.
 
 Запуск:  python main.py   (нужен BOT_TOKEN в bot/.env, см. .env.example)
-Команды: /start /help /today /tasks /done /list /bought /spent /ate /report
+Команды: /start /help /app /today /tasks /done /list /bought /spent /ate /report
 Свободный текст -> ИИ/локальный разбор -> черновик с кнопками «Записать»/«Отмена».
 
 Данные — в SQLite (bot/smartlife_bot.db). Бот персональный: доступ только у
@@ -48,6 +48,35 @@ async def _check_access(message: Message, storage: Storage, cfg: Config) -> bool
     return False
 
 
+# --- ссылка на веб-приложение (PWA) и установка на телефон ---
+
+def _install_url(app_url: str) -> str:
+    """Ссылка на приложение с ?install=1: внутри сразу открывается карточка установки."""
+    sep = "&" if "?" in app_url else "?"
+    return f"{app_url}{sep}install=1"
+
+
+def _app_keyboard(cfg: Config) -> InlineKeyboardMarkup | None:
+    if not cfg.app_url:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="📱 Открыть приложение", url=cfg.app_url),
+        InlineKeyboardButton(text="⬇️ Установить на телефон", url=_install_url(cfg.app_url)),
+    ]])
+
+
+def _app_html(cfg: Config) -> str:
+    if not cfg.app_url:
+        return ""
+    url = html.escape(cfg.app_url, quote=True)
+    inst = html.escape(_install_url(cfg.app_url), quote=True)
+    return (
+        "📱 <b>Приложение «Умный день»:</b> "
+        f'<a href="{url}">открыть</a> · <a href="{inst}">установить на телефон</a>\n'
+        "Работает офлайн с иконки на экране; данные хранятся только в вашем браузере."
+    )
+
+
 # --- /start, /help ---
 
 @router.message(CommandStart())
@@ -78,9 +107,12 @@ async def cmd_start(message: Message, storage: Storage, cfg: Config) -> None:
         "• «Добавь в покупки молоко 2 л» → список покупок\n\n"
         "Команды: /today — сегодня, /tasks — все дела, /done &lt;номер&gt; — закрыть дело,\n"
         "/list — покупки, /bought &lt;название&gt; — куплено, /spent &lt;сумма&gt; — расход,\n"
-        "/ate &lt;еда&gt;, /report — итог месяца, /help — справка.\n\n"
+        "/ate &lt;еда&gt;, /report — итог месяца, /app — веб-приложение, /help — справка.\n\n"
         "Каждая запись появляется только после вашего подтверждения (✅/❌)."
     )
+    app_html = _app_html(cfg)
+    if app_html:
+        await message.answer(app_html, reply_markup=_app_keyboard(cfg))
 
 
 @router.message(Command("help"))
@@ -99,9 +131,23 @@ async def cmd_help(message: Message, storage: Storage, cfg: Config) -> None:
         "/bought &lt;название&gt; — отметить купленным (запомнит цену)\n"
         "/spent &lt;сумма&gt; [категория] — быстрый расход\n"
         "/ate &lt;фраза&gt; — записать приём пищи\n"
-        "/report — итог месяца: расходы по категориям, калории\n\n"
+        "/report — итог месяца: расходы по категориям, калории\n"
+        "/app — ссылка на веб-приложение и установка на телефон\n\n"
         "Ваш ID: <code>" + str(message.from_user.id if message.from_user else 0) + "</code> — его можно вписать в ALLOWED_USER_IDS."
     )
+    app_html = _app_html(cfg)
+    if app_html:
+        await message.answer(app_html, reply_markup=_app_keyboard(cfg))
+
+
+@router.message(Command("app"))
+async def cmd_app(message: Message, storage: Storage, cfg: Config) -> None:
+    if not await _check_access(message, storage, cfg):
+        return
+    if not cfg.app_url:
+        await message.answer("⚠️ APP_URL не задан в bot/.env — ссылка на приложение недоступна.")
+        return
+    await message.answer(_app_html(cfg), reply_markup=_app_keyboard(cfg))
 
 
 # --- свободный текст: разбор -> черновик -> подтверждение ---

@@ -1070,6 +1070,102 @@
     } catch (e) { listening = false; setMicUi(false); toast('Не удалось запустить голосовой ввод', 'warn'); }
   }
 
+  /* ================= Установка приложения (PWA) ================= */
+  var INSTALL_HIDE_KEY = 'smartlife_by_install_hidden';
+  var deferredInstallPrompt = null;
+
+  function isStandalone() {
+    try {
+      return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+    } catch (e) { return false; }
+  }
+  function isIos() {
+    var ua = navigator.userAgent || '';
+    return /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+  function isAndroid() { return /android/i.test(navigator.userAgent || ''); }
+  function installDismissed() {
+    try { return localStorage.getItem(INSTALL_HIDE_KEY) === '1'; } catch (e) { return false; }
+  }
+  function installInstructions() {
+    if (isIos()) return 'В Safari нажмите «Поделиться» (квадрат со стрелкой) → «На экран „Домой“» → «Добавить». Иконка «Умный день» появится на домашнем экране, приложение откроется без адресной строки.';
+    if (deferredInstallPrompt) return 'Нажмите «Установить» — иконка появится на главном экране или на панели приложений. Приложение открывается без адресной строки и работает офлайн.';
+    if (isAndroid()) return 'Откройте меню браузера (⋮) → «Установить приложение» или «Добавить на главный экран». В Chrome также работает кнопка установки в адресной строке.';
+    return 'В Chrome или Edge нажмите значок установки в адресной строке (справа) или меню ⋮ → «Установить приложение». В Firefox выберите «Установить» в адресной строке.';
+  }
+  function renderInstallCard() {
+    var card = $('#install-card'), now = $('#btn-install-now'), txt = $('#install-text');
+    if (txt) txt.textContent = installInstructions();
+    if (now) now.hidden = isIos();
+    if (isStandalone() && card) card.hidden = true;
+  }
+  function showInstallCard(scroll) {
+    var card = $('#install-card'); if (!card || isStandalone()) return;
+    renderInstallCard();
+    card.hidden = false;
+    if (scroll && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function hideInstallCard(remember) {
+    var card = $('#install-card'); if (card) card.hidden = true;
+    if (remember) { try { localStorage.setItem(INSTALL_HIDE_KEY, '1'); } catch (e) {} }
+  }
+  function doInstall() {
+    if (deferredInstallPrompt) {
+      var ev = deferredInstallPrompt;
+      deferredInstallPrompt = null;
+      try { ev.prompt(); } catch (e) { toast('Не удалось открыть окно установки — попробуйте меню браузера', 'warn', 5000); return; }
+      var choice = ev.userChoice;
+      if (choice && choice.then) choice.then(function (res) {
+        if (res && res.outcome === 'accepted') toast('Устанавливаем приложение…', 'ok');
+        else toast('Установку можно запустить позже кнопкой 📲 в шапке', '', 4500);
+        renderInstallCard();
+      }, function () { renderInstallCard(); });
+      return;
+    }
+    if (isIos()) { showInstallCard(true); return; }
+    toast('Установка из меню браузера: значок установки в адресной строке или ⋮ → «Установить приложение»', 'warn', 5500);
+  }
+  function initInstall() {
+    var standalone = isStandalone();
+    var barBtn = $('#btn-install');
+    if (standalone) { renderInstallCard(); if (barBtn) barBtn.hidden = true; return; }
+    if (barBtn) {
+      barBtn.hidden = false;
+      barBtn.addEventListener('click', function () {
+        if (deferredInstallPrompt) doInstall(); else showInstallCard(true);
+      });
+    }
+    var now = $('#btn-install-now'); if (now) now.addEventListener('click', doInstall);
+    var hide = $('#btn-install-hide'); if (hide) hide.addEventListener('click', function () { hideInstallCard(true); });
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      renderInstallCard();
+      if (!installDismissed() || wantsInstall()) showInstallCard(wantsInstall());
+    });
+    window.addEventListener('appinstalled', function () {
+      deferredInstallPrompt = null;
+      hideInstallCard(false);
+      if (barBtn) barBtn.hidden = true;
+      toast('Приложение установлено — ищите «Умный день» на главном экране', 'ok', 5500);
+    });
+    try {
+      var mq = window.matchMedia ? window.matchMedia('(display-mode: standalone)') : null;
+      if (mq && mq.addEventListener) mq.addEventListener('change', function () {
+        if (isStandalone()) { hideInstallCard(false); if (barBtn) barBtn.hidden = true; }
+      });
+    } catch (e) {}
+    renderInstallCard();
+    if (wantsInstall()) showInstallCard(true);
+    else if (isIos() && !installDismissed()) showInstallCard(false);
+  }
+  function wantsInstall() {
+    try {
+      var q = new URLSearchParams(location.search);
+      return q.get('install') === '1' || location.hash === '#install';
+    } catch (e) { return false; }
+  }
+
   function bindEvents() {
     var smartForm = $('#smart-form'); if (smartForm) smartForm.addEventListener('submit', handleSmartSubmit);
     var mic = $('#btn-mic'); if (mic) mic.addEventListener('click', toggleMic);
@@ -1135,6 +1231,7 @@
     buildStaticOptions();
     fillSettingsForm();
     bindEvents();
+    initInstall();
     renderAll();
     renderPreview();
     updateNotifyBtn();

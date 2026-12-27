@@ -5,9 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="Умный день — бесплатный органайзер: дела и напоминания, список покупок, бюджет в BYN и дневник питания КБЖУ с витаминами. Работает офлайн, ИИ-помощник подключается по желанию.">
   <meta name="theme-color" content="#0f766e">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Умный день">
   <title>Умный день — органайзер, бюджет и КБЖУ</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -21,6 +26,7 @@
       </div>
       <div class="top-right">
         <span id="ai-status" class="status status--local" title="Проверка ИИ-бэкенда…"><i></i><span>Локальный разбор</span></span>
+        <button id="btn-install" class="icon-btn" type="button" title="Установить приложение на телефон" aria-label="Установить приложение" hidden>📲</button>
         <button id="btn-notify" class="icon-btn" type="button" title="Уведомления браузера" aria-label="Уведомления">🔔</button>
       </div>
     </div>
@@ -45,6 +51,20 @@
         <button type="button" class="chip" data-example="Добавь в покупки молоко 2 л, хлеб и яйца 10 шт">Список покупок</button>
       </div>
       <div id="preview" class="preview" hidden aria-live="polite"></div>
+    </section>
+
+    <section id="install-card" class="install-card" hidden aria-labelledby="install-title">
+      <div class="install-card-main">
+        <span class="install-emoji" aria-hidden="true">📲</span>
+        <div>
+          <b id="install-title">Установить «Умный день» на телефон</b>
+          <p id="install-text">Приложение откроется с иконки на главном экране, без адресной строки, и продолжит работать офлайн.</p>
+        </div>
+      </div>
+      <div class="install-actions">
+        <button id="btn-install-now" class="primary-btn" type="button">Установить</button>
+        <button id="btn-install-hide" class="btn" type="button">Скрыть</button>
+      </div>
     </section>
 
     <section id="dashboard" class="dash" aria-label="Прогресс за сегодня"></section>

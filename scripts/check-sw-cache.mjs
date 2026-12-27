@@ -51,7 +51,9 @@ const changed = git(['diff', '--name-only', base, 'HEAD', '--', 'docs']).split(/
 // Файлы, которые реально отдаются браузеру и кэшируются service worker.
 const APP_FILES = new Set([
   'docs/index.html', 'docs/style.css', 'docs/products.js', 'docs/core.js', 'docs/parser.js',
-  'docs/app.js', 'docs/manifest.webmanifest', 'docs/icon.svg', 'docs/sw.js'
+  'docs/app.js', 'docs/manifest.webmanifest', 'docs/icon.svg', 'docs/sw.js',
+  'docs/icon-192.png', 'docs/icon-512.png', 'docs/icon-maskable-512.png', 'docs/icon-maskable.svg',
+  'docs/apple-touch-icon.png'
 ]);
 const touched = changed.filter((f) => APP_FILES.has(f.replace(/\\/g, '/')));
 // Сам по себе sw.js без изменения версии CACHE — не повод падать (например, правка комментариев).

@@ -28,6 +28,7 @@ class Config:
     backend_token: str = ""        # значение API_TOKEN бэкенда, если задан
     parse_timeout: float = 20.0
     catchup_hours: float = 24.0    # догонять пропущенные напоминания не старше этого
+    app_url: str = ""              # публичная ссылка на PWA (GitHub Pages) для /app, /start, /help
     tz: ZoneInfo = field(default_factory=lambda: ZoneInfo("Europe/Minsk"))
 
 
@@ -77,4 +78,5 @@ def get_config() -> Config:
         backend_token=os.getenv("BACKEND_TOKEN", "").strip(),
         parse_timeout=_float_env("PARSE_TIMEOUT_SECONDS", 20.0),
         catchup_hours=_float_env("CATCHUP_HOURS", 24.0),
+        app_url=os.getenv("APP_URL", "").strip().rstrip("/"),
     )

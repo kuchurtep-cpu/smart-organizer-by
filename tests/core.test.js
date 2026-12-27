@@ -68,7 +68,16 @@ test('статистика месяца', () => {
   const s = CORE.monthStats(ex, { monthlyBudget: '3100' }, '2026-12');
   assert.equal(s.spent, 2000); assert.equal(s.left, 308000); assert.equal(s.count, 2);
   assert.equal(s.byCategory[0].name, 'Кафе и доставка'); assert.equal(s.byCategory[0].kop, 1500);
-  assert.equal(s.daysLeft, 5); assert.equal(s.avgPerDay, 74); assert.equal(s.count, 2);
+  // daysLeft/avgPerDay зависят от реальной текущей даты — считаем ожидание динамически,
+  // чтобы тест не «протухал» на следующий день (YYYY-MM сравним лексикографически)
+  const nowD = new Date();
+  const curMk = nowD.getFullYear() + '-' + String(nowD.getMonth() + 1).padStart(2, '0');
+  const dim = 31; // декабрь 2026
+  const daysLeft = curMk === '2026-12' ? dim - nowD.getDate() + 1 : (curMk < '2026-12' ? dim : 0);
+  const dayOfMonth = curMk === '2026-12' ? nowD.getDate() : (curMk < '2026-12' ? dim : 0);
+  assert.equal(s.daysLeft, daysLeft);
+  assert.equal(s.avgPerDay, dayOfMonth > 0 ? Math.round(2000 / dayOfMonth) : 0);
+  assert.equal(s.count, 2);
   assert.equal(s.list.length, 2); assert.equal(s.list[0].category, 'Кафе и доставка');
 });
 test('категории и магазины', () => {

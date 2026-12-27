@@ -233,7 +233,7 @@ Workflow **`.github/workflows/ci.yml`** запускается на каждый
 |---|---|
 | `frontend` | Node 22: синтаксическая проверка JS-файлов + `node tests/core.test.js` (44 теста) |
 | `backend` | Python 3.12: установка `backend/requirements.txt` + `python tests/test_backend.py` (17 тестов, ИИ замокан) |
-| `bot` | Python 3.12: установка `bot/requirements.txt` + `python tests/test_bot.py` (21 тест, без сети и токена) |
+| `bot` | Python 3.12: установка `bot/requirements.txt` + `python tests/test_bot.py` (24 теста, без сети и токена) |
 | `sw-cache` | `node scripts/check-sw-cache.mjs <base>`: если в `docs/` менялись файлы приложения, а `CACHE` в `docs/sw.js` — нет, job падает с подсказкой поднять версию. Для PR база — `origin/<base_ref>`, для push — `github.event.before`; первый push ветки и правки только в README/тестах не блокируются |
 
 Локально ту же проверку кэша можно выполнить перед коммитом:
@@ -278,7 +278,7 @@ smart-organizer-by/
 ├─ tests/
 │  ├─ core.test.js             # 44 теста ядра и парсера (Node, без зависимостей)
 │  ├─ test_backend.py          # 17 тестов API, прокси-IP и обработки ответов LLM (unittest + TestClient)
-│  └─ test_bot.py              # 21 тест бота: хранилище, парсер, ИИ-мост, напоминания, /start и доступ, /tasks и /done, конфиг
+│  └─ test_bot.py              # 24 теста бота: хранилище, парсер, ИИ-мост, напоминания, /start и доступ, /tasks и /done, /app и ссылка на PWA, конфиг
 ├─ scripts/
 │  └─ check-sw-cache.mjs       # проверка «менялись файлы docs/ → поднята ли версия CACHE в sw.js»
 ├─ .github/workflows/ci.yml    # CI: JS-тесты, тесты бэкенда, тесты бота, проверка версии кэша service worker
@@ -311,7 +311,7 @@ smart-organizer-by/
 ```powershell
 # 1. Создайте бота у @BotFather (https://t.me/BotFather -> /newbot) и скопируйте токен
 # 2. Настройте окружение
-Copy-Item bot/.env.example bot/.env   # затем впишите BOT_TOKEN (и при желании ALLOWED_USER_IDS, BACKEND_URL)
+Copy-Item bot/.env.example bot/.env   # затем впишите BOT_TOKEN (и при желании ALLOWED_USER_IDS, BACKEND_URL, APP_URL)
 # 3. Зависимости и запуск (из каталога bot/ — модули импортируются плоским путём)
 python -m pip install -r bot/requirements.txt
 cd bot; python main.py
@@ -329,6 +329,7 @@ cd bot; python main.py
 | `/spent <сумма> [категория]` | быстрый расход |
 | `/ate <фраза>` | приём пищи; КБЖУ считается, только если задан `BACKEND_URL` (ИИ-бэкенд), иначе запись сохраняется без калорий |
 | `/report` | итог месяца: расходы по категориям, калории |
+| `/app` | ссылка на веб-приложение и кнопка «Установить на телефон» (нужен `APP_URL` в `bot/.env`) |
 | свободный текст | ИИ-разбор (если задан `BACKEND_URL`) или локальный парсер → черновик с кнопками «Записать»/«Отмена» |
 
 ### Доступ и безопасность
@@ -342,7 +343,7 @@ cd bot; python main.py
 
 Почему Telegram: ничего не нужно устанавливать, напоминания приходят сами, а данные можно синхронизировать между устройствами. Веб-версия при этом остаётся лёгким «тренажёром» и офлайн-дневником.
 
-1. ~~**Бот на Python**~~ — **готово** (см. раздел выше): команды `/today`, `/tasks`, `/done`, `/list`, `/bought`, `/spent`, `/ate`, `/report`; разбор фраз через `POST /parse`; планировщик напоминаний (APScheduler, `Europe/Minsk`) с восстановлением после рестарта. Голосовые сообщения → расшифровка, `/budget` — в планах.
+1. ~~**Бот на Python**~~ — **готово** (см. раздел выше): команды `/today`, `/tasks`, `/done`, `/list`, `/bought`, `/spent`, `/ate`, `/report`, `/app`; разбор фраз через `POST /parse`; планировщик напоминаний (APScheduler, `Europe/Minsk`) с восстановлением после рестарта. Голосовые сообщения → расшифровка, `/budget` — в планах.
 2. **Хранение:** SQLite на старте → PostgreSQL при росте; таблицы `users`, `tasks`, `shopping_items`, `meals`, `expenses`, `price_history`, `consents`.
 3. **Mini App:** текущий фронтенд из `docs/`, открытый внутри Telegram; авторизация через `initData`, синхронизация с API бота; уведомления — через бота, а не вкладку браузера.
 4. **Чеки:** фото чека → OCR/LLM → позиции и категории → пользователь подтверждает → цены пополняют общую (анонимизированную) базу.

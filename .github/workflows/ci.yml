@@ -62,7 +62,7 @@ jobs:
           cache-dependency-path: bot/requirements.txt
       - name: Установка зависимостей
         run: pip install -r bot/requirements.txt
-      - name: Тесты бота (21 тест)
+      - name: Тесты бота (24 теста)
         run: python tests/test_bot.py
 
   sw-cache:

@@ -68,6 +68,13 @@ main { padding-top: 18px; padding-bottom: 40px; }
 .chip { background: rgba(255, 255, 255, .12); color: #fff; border: 1px solid rgba(255, 255, 255, .24); border-radius: 999px; padding: 5px 11px; font-size: .78rem; transition: .15s; }
 .chip:hover { background: rgba(255, 255, 255, .24); }
 
+/* Установка приложения (PWA) */
+.install-card { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-top: 14px; padding: 13px 16px; border-radius: 18px; background: var(--brand-soft); border: 1px solid color-mix(in srgb, var(--brand) 32%, var(--line)); }
+.install-card-main { display: flex; align-items: flex-start; gap: 11px; min-width: 0; flex: 1 1 320px; }
+.install-emoji { font-size: 1.5rem; line-height: 1.1; flex: none; }
+.install-card p { margin-top: 3px; color: var(--muted); font-size: .84rem; max-width: 680px; }
+.install-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
 /* Превью разобранной фразы */
 .preview { margin-top: 14px; background: #fff; color: #10211e; border-radius: 16px; padding: 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .18); }
 .preview-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
