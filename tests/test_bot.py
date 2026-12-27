@@ -277,6 +277,12 @@ class AIBridgeTests(unittest.TestCase):
         ai2 = {"type": "task", "title": "", "reminder_time": None}
         out2 = _merge(local, ai2)
         self.assertEqual(out2["title"], local["title"])
+        self.assertIsNone(out2.get("source"))
+        # метка источника и модели переносится из ИИ-ответа (нужна для «оценка ИИ» и ai_estimated)
+        ai3 = {"type": "food", "title": "Гречка", "calories": 220, "source": "ai", "model": "qwen/qwen4-35b-a3b"}
+        out3 = _merge(local, ai3)
+        self.assertEqual(out3["source"], "ai")
+        self.assertEqual(out3["model"], "qwen/qwen4-35b-a3b")
 
 
 class ReminderCatchupTests(unittest.TestCase):

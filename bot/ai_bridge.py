@@ -45,6 +45,11 @@ async def parse_phrase(text: str, now: datetime, backend_url: str = "", backend_
 def _merge(local: dict[str, Any], ai: dict[str, Any]) -> dict[str, Any]:
     """Берёт ИИ-разбор, но подстраховывает пустые поля локальным минимумом."""
     out = dict(local)
+    # Важно перенести и метку источника: по ней бот пишет «ИИ: модель»,
+    # помечает еду как «оценка ИИ» (ai_estimated) и показывает это в черновике.
+    for key in ("source", "model"):
+        if ai.get(key):
+            out[key] = ai[key]
     for key in ("type", "title", "amount_byn", "store", "category", "weight_grams",
                 "calories", "protein", "fat", "carbs", "reminder_time", "meal_type", "confidence"):
         if ai.get(key) not in (None, "", []):
