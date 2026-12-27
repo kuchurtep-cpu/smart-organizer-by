@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import time
 from collections import defaultdict, deque
+from ipaddress import ip_address, ip_network
 from typing import Any
 
 from dotenv import load_dotenv
@@ -24,7 +25,7 @@ from ai_parser import AIConfigError, AIUpstreamError, get_settings, is_configure
 load_dotenv()
 
 APP_NAME = "smartlife-by-api"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 app = FastAPI(title="SmartLife BY API", version=VERSION, description="ИИ-разбор фраз для органайзера SmartLife BY")
 
@@ -38,24 +39,86 @@ app.add_middleware(
     max_age=86400,
 )
 
-# Простейший rate limit в памяти процесса: защита бесплатного ключа от перерасхода.
+# Rate limit в памяти процесса: защита ключа провайдера от перерасхода.
+# Ограничения: счётчики живут в одном процессе (несколько воркеров uvicorn или несколько
+# инстансов считают лимит отдельно) и сбрасываются при рестарте. Для продакшена:
+# один воркер + внешний лимитер (nginx limit_req / Cloudflare / API Gateway) или общий
+# Redis-счётчик. Переменные RATE_LIMIT_PER_MINUTE и TRUSTED_PROXIES читаются на старте.
 _RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "20"))
+_RATE_LIMIT_WINDOW = 60.0  # секунд
 _hits: dict[str, deque[float]] = defaultdict(deque)
 
 
 def _rate_ok(client_key: str) -> bool:
     now = time.monotonic()
     q = _hits[client_key]
-    while q and now - q[0] > 60:
+    while q and now - q[0] > _RATE_LIMIT_WINDOW:
         q.popleft()
     if len(q) >= _RATE_LIMIT:
         return False
     q.append(now)
-    if len(_hits) > 5000:  # не даём словарю разрастаться
-        for k in list(_hits.keys())[:1000]:
-            if not _hits[k]:
-                _hits.pop(k, None)
+    if len(_hits) > 5000:  # не даём словарю разрастаться: вычищаем устаревшие записи
+        stale = [k for k, v in _hits.items() if not v or now - v[-1] > _RATE_LIMIT_WINDOW]
+        for k in stale[:2000]:
+            _hits.pop(k, None)
     return True
+
+
+def _trusted_networks(raw: str | None = None) -> list:
+    """Разбирает TRUSTED_PROXIES: IP-адреса и CIDR-подсети через запятую. Некорректные значения игнорируются."""
+    src = os.getenv("TRUSTED_PROXIES", "") if raw is None else raw
+    nets = []
+    for part in src.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ip_network(part, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def _ip_in_networks(host: str, nets: list) -> bool:
+    try:
+        ip = ip_address((host or "").strip())
+    except ValueError:
+        return False
+    return any(ip in net for net in nets)
+
+
+def resolve_client_ip(peer_host: str | None, x_forwarded_for: str | None, x_real_ip: str | None, trusted_raw: str | None = None) -> str:
+    """Возвращает IP клиента для rate limit, учитывая reverse-proxy только из доверенных сетей.
+
+    - Если непосредственный пир (req.client.host) не входит в TRUSTED_PROXIES, заголовки
+      X-Forwarded-For / X-Real-IP полностью игнорируются: иначе любой абонент мог бы
+      подставить чужой адрес и обойти лимит.
+    - Если входит — цепочка X-Forwarded-For просматривается справа налево (каждый прокси
+      дописывает адрес, с которого пришёл запрос), берётся первый адрес, не являющийся
+      доверенным прокси. Это защищает и от подделки левой части заголовка клиентом.
+    """
+    peer = (peer_host or "").strip() or "unknown"
+    nets = _trusted_networks(trusted_raw)
+    if not nets or not _ip_in_networks(peer, nets):
+        return peer
+    valid: list[str] = []
+    for candidate in reversed([c.strip() for c in (x_forwarded_for or "").split(",") if c.strip()]):
+        try:
+            ip = ip_address(candidate)
+        except ValueError:
+            continue  # мусор в заголовке — пропускаем
+        if not any(ip in net for net in nets):
+            return str(ip)
+        valid.append(str(ip))
+    if valid:
+        return valid[-1]  # вся цепочка состоит из доверенных прокси — берём самый левый адрес
+    real = (x_real_ip or "").strip()
+    if real:
+        try:
+            return str(ip_address(real))
+        except ValueError:
+            pass
+    return peer
 
 
 class ParseRequest(BaseModel):
@@ -81,9 +144,17 @@ async def parse(request: ParseRequest, req: Request, authorization: str | None =
     if expected_token and authorization != f"Bearer {expected_token}":
         raise HTTPException(status_code=401, detail="Неверный или отсутствующий токен API")
 
-    client_key = req.client.host if req.client else "unknown"
+    client_key = resolve_client_ip(
+        req.client.host if req.client else "",
+        req.headers.get("x-forwarded-for"),
+        req.headers.get("x-real-ip"),
+    )
     if not _rate_ok(client_key):
-        return JSONResponse(status_code=429, content={"ok": False, "error": "rate_limited", "fallback": True, "detail": "Слишком много запросов. Попробуйте через минуту — или используйте локальный разбор."})
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": "60"},
+            content={"ok": False, "error": "rate_limited", "fallback": True, "detail": "Слишком много запросов. Попробуйте через минуту — или используйте локальный разбор."},
+        )
 
     text = request.text.strip()
     if not text:

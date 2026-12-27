@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: JS-тесты (ядро, парсер, продукты)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Проверка синтаксиса
+        run: |
+          node --check docs/core.js
+          node --check docs/products.js
+          node --check docs/parser.js
+          node --check docs/app.js
+          node --check docs/sw.js
+      - name: Тесты JS (44 теста)
+        run: node tests/core.test.js
+
+  backend:
+    name: Тесты бэкенда (FastAPI, ИИ замокан)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Установка зависимостей
+        run: pip install -r backend/requirements.txt
+      - name: Тесты API (17 тестов)
+        run: python tests/test_backend.py
+
+  sw-cache:
+    name: Проверка версии кэша service worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Если менялись файлы в docs/ — CACHE в sw.js должен быть поднят
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            node scripts/check-sw-cache.mjs "origin/$PR_BASE"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            node scripts/check-sw-cache.mjs "$BEFORE_SHA"
+          else
+            echo "Проверка не требуется для этого события/первого пуша ветки."
+          fi
