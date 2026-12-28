@@ -108,8 +108,8 @@ test('поиск продукта по словоформам', () => {
   assert.equal(PARSER.matchProduct('яблоко').name, 'Яблоко');
   assert.equal(PARSER.matchProduct('творог 5%').name, 'Творог 5%');
 });
-test('каталог: 122 продукта и явные сырые/сухие позиции', () => {
-  assert.equal(P.products.length, 122);
+test('каталог: 123 продукта и явные сырые/сухие позиции', () => {
+  assert.equal(P.products.length, 123);
   assert.equal(P.keys.length, 20);
   const raw = P.products.filter(p => p.state === 'raw').map(p => p.name);
   ['Гречка сухая крупа', 'Рис сухой', 'Куриная грудка (сырая)', 'Макароны сухие', 'Овсяные хлопья (сухие)'].forEach(n => assert.ok(raw.includes(n), 'нет сырого продукта: ' + n));
@@ -124,6 +124,21 @@ test('синонимы и морфология продуктов', () => {
   assert.equal(PARSER.matchProduct('куриная грудка').name, 'Куриная грудка (готовая)');
   assert.equal(PARSER.matchProduct('филе куриное').name, 'Куриная грудка (готовая)');
   assert.equal(PARSER.matchProduct('творог 5%').name, 'Творог 5%');
+});
+test('хлебец: отдельный продукт, piece=10 г, граммы важнее штуки', () => {
+  assert.equal(PARSER.matchProduct('хлебец').name, 'Хлебец');
+  assert.equal(PARSER.matchProduct('хлебцев').name, 'Хлебец');
+  assert.equal(PARSER.matchProduct('2 хлебца').name, 'Хлебец');
+  assert.equal(PARSER.matchProduct('45 г хлеба').name, 'Хлеб ржаной');
+  const r1 = parse('Съел 2 хлебца');
+  assert.equal(r1.items[0].name, 'Хлебец');
+  assert.equal(r1.items[0].grams, 20); // 2 × 10 г
+  const r2 = parse('Съел 18 г хлебцев');
+  assert.equal(r2.items[0].name, 'Хлебец');
+  assert.equal(r2.items[0].grams, 18); // явные граммы перебивают вес штуки
+  const r3 = parse('Съел 45 г хлеба');
+  assert.equal(r3.items[0].name, 'Хлеб ржаной');
+  assert.equal(r3.items[0].grams, 45);
 });
 test('сырое и готовое: по умолчанию готовый продукт, «сухой/сырой/крупа» — сырой', () => {
   const food = (t) => { const r = parse(t); assert.equal(r && r.type, 'food', t); return r; };

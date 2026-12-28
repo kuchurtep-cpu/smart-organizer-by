@@ -21,7 +21,16 @@ os.environ["TRUSTED_PROXIES"] = ""
 from fastapi.testclient import TestClient  # noqa: E402
 
 import ai_parser  # noqa: E402
-import main  # noqa: E402
+
+# backend/main.py загружается под уникальным именем «backend_main», чтобы не
+# конфликтовать с bot/main.py (тоже модуль «main») при совместном запуске
+# test_backend.py и test_bot.py в одном процессе pytest.
+import importlib.util  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("backend_main", BACKEND / "main.py")
+main = importlib.util.module_from_spec(_spec)
+sys.modules["backend_main"] = main
+_spec.loader.exec_module(main)
 
 
 class ParserUnitTests(unittest.TestCase):
@@ -125,6 +134,21 @@ class ParserUnitTests(unittest.TestCase):
         self.assertEqual(resolved["items"][0]["source"], "base")
         self.assertEqual(resolved["items"][0]["kcal"], 240)
         self.assertFalse(resolved["has_ai_estimate"])
+
+    def test_hlebetz_separate_product_and_gram_override(self):
+        # «Хлебец» — отдельный продукт (piece=10 г), не смешивается с «Хлеб ржаной» (30 г)
+        import shared.products as sp
+        base = sp.load_base_products()
+        self.assertEqual(sp.match_product("хлебец", base)["name"], "Хлебец")
+        self.assertEqual(sp.match_product("хлебцев", base)["name"], "Хлебец")
+        self.assertEqual(sp.match_product("2 хлебца", base)["name"], "Хлебец")
+        self.assertEqual(sp.match_product("45 г хлеба", base)["name"], "Хлеб ржаной")
+        p = sp.match_product("хлебцев", base)
+        self.assertEqual(p["piece"], 10)
+        # явные граммы перебивают вес штуки: «18 г хлебцев» — это 18 г, а не 10/20 г
+        self.assertEqual(sp.extract_quantity("18 г", p)["grams"], 18)
+        # «2 хлебца» без граммов — 2 × 10 г
+        self.assertEqual(sp.extract_quantity("2 хлебца", p)["grams"], 20)
 
 
 class ProxyIpTests(unittest.TestCase):

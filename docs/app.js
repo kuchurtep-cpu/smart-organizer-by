@@ -66,7 +66,7 @@
     }
     return null;
   }
-  function upsertMyProduct(name, per100, extraAliases) {
+  function upsertMyProduct(name, per100, extraAliases, piece) {
     var cleanName = cap(String(name || '').replace(/\s+/g, ' ').trim()).slice(0, 120);
     if (!cleanName) return null;
     if (!Array.isArray(state.myProducts)) state.myProducts = [];
@@ -76,6 +76,7 @@
     var nn = PARSER.norm(cleanName);
     if (found) {
       found.per100 = per; found.source = 'my';
+      if (C.num(piece, 0) > 0) found.piece = C.round(C.num(piece, 0), 1);
       if (extraAliases && extraAliases.length) {
         found.aliases = found.aliases || [];
         extraAliases.forEach(function (a) {
@@ -89,7 +90,7 @@
     [nn].concat((extraAliases || []).map(function (a) { return PARSER.norm(a); })).forEach(function (a) {
       if (a && aliases.indexOf(a) === -1) aliases.push(a);
     });
-    var prod = { id: 'my-' + uid(), name: cleanName, cat: 'Мои продукты', state: 'any', per100: per, piece: 0, aliases: aliases, source: 'my' };
+    var prod = { id: 'my-' + uid(), name: cleanName, cat: 'Мои продукты', state: 'any', per100: per, piece: C.num(piece, 0) > 0 ? C.round(C.num(piece, 0), 1) : 0, aliases: aliases, source: 'my' };
     state.myProducts.push(prod);
     return prod;
   }
@@ -435,6 +436,22 @@
     C.SUM_KEYS.forEach(function (k) { it[k] = C.round(((p.per100 && p.per100[k]) || 0) * grams / 100, k === 'kcal' ? 0 : 2); });
     return it;
   }
+  /* Поиск продукта для записи дневника: по id -> по имени в базе -> по имени в «Моих продуктах». */
+  function findProductFor(it) {
+    if (!it) return null;
+    return (it.productId && PRODUCT_BY_ID[it.productId]) ||
+      (it.name && PRODUCT_BY_NAME[String(it.name).toLowerCase()]) ||
+      (it.name && myProductFind(it.name)) || null;
+  }
+  /* Пояснение веса в дневнике: если у продукта есть вес «штуки» (например, хлебец 10 г),
+   * показываем, во сколько штук выражается граммы — «20 г (≈ 2 шт)». */
+  function pieceHint(it) {
+    var p = findProductFor(it);
+    if (!p || !(p.piece > 0)) return '';
+    var g = C.num(it.grams, 0);
+    if (g >= p.piece && g % p.piece === 0) return ' (≈ ' + Math.round(g / p.piece) + ' шт)';
+    return '';
+  }
   function renderFood() {
     var dateEl = $('#food-date'); if (dateEl && dateEl.value !== ui.foodDate) dateEl.value = ui.foodDate;
     var day = ui.foodDate, meals = state.meals.filter(function (m) { return C.dateKey(m.at) === day; }).sort(function (a, b) { return new Date(a.at) - new Date(b.at); });
@@ -455,8 +472,8 @@
             var p = items.reduce(function (a, it) { return a + (it.p || 0); }, 0), f = items.reduce(function (a, it) { return a + (it.f || 0); }, 0), c = items.reduce(function (a, it) { return a + (it.c || 0); }, 0);
             var singleSame = items.length === 1 && items[0].name === m.title;
             var sub = esc(C.timeHM(m.at));
-            if (singleSame) sub += ' · ' + C.fmtNum(items[0].grams, 0) + ' г ' + sourceBadge(itemSource(items[0], m));
-            else if (items.length) sub += ' · ' + items.map(function (i) { return esc(i.name) + ' ' + C.fmtNum(i.grams, 0) + ' г ' + sourceBadge(itemSource(i, m)); }).join(', ');
+            if (singleSame) sub += ' · ' + C.fmtNum(items[0].grams, 0) + ' г' + pieceHint(items[0]) + ' ' + sourceBadge(itemSource(items[0], m));
+            else if (items.length) sub += ' · ' + items.map(function (i) { return esc(i.name) + ' ' + C.fmtNum(i.grams, 0) + ' г' + pieceHint(i) + ' ' + sourceBadge(itemSource(i, m)); }).join(', ');
             else sub += ' · ' + C.fmtNum(0, 0) + ' г';
             html += '<div class="row row--clickable"><div class="row-main row-main--click" data-action="edit-meal" data-id="' + esc(m.id) + '" title="Нажмите, чтобы изменить КБЖУ (например, по этикетке)">';
             html += '<div class="row-title">' + esc(m.title || items.map(function (i) { return i.name; }).join(', ')) + (mealHasAi(m) ? '<span class="estimate-tag" title="Часть значений получена от ИИ и является оценкой">оценка ИИ</span>' : '') + '</div>';
@@ -523,13 +540,16 @@
     var h = '<div class="modal-scroll">' +
       '<h3 id="modal-title">Изменить КБЖУ</h3>' +
       '<p class="muted">' + esc(m.title || '') + ' · ' + esc(C.timeHM(m.at)) + ' · ' + esc(m.mealType || '') + '</p>' +
-      '<p class="note" style="margin-top:8px">Впишите значения за порцию (например, с этикетки) или измените вес. После сохранения КБЖУ на 100 г попадут в «Мои продукты» и будут использоваться в следующий раз.</p>' +
+      '<p class="note" style="margin-top:8px">Впишите значения за порцию (например, с этикетки) или измените вес. Для штучных продуктов можно указать вес одной штуки — он сохранится в «Мои продукты» и будет использоваться при разборе фраз вида «2 хлебца». После сохранения КБЖУ на 100 г попадут в «Мои продукты» и будут использоваться в следующий раз.</p>' +
       '<div id="meal-edit-list">';
     items.forEach(function (it, idx) {
+      var prod = findProductFor(it);
+      var pieceVal = prod && prod.piece > 0 ? esc(C.round(prod.piece, 1)) : '';
       h += '<div class="meal-edit-item" data-idx="' + idx + '">' +
         '<div class="meal-edit-head"><b>' + esc(it.name) + '</b>' + sourceBadge(itemSource(it, m)) + '</div>' +
         '<div class="form-grid meal-edit-grid">' +
         '<label>Вес, г<input type="number" min="1" max="20000" step="1" inputmode="numeric" data-me="grams" value="' + esc(C.round(C.num(it.grams, 100), 0)) + '"></label>' +
+        '<label>Вес 1 шт, г<input type="number" min="0" max="20000" step="0.1" inputmode="decimal" data-me="piece" value="' + pieceVal + '" placeholder="не задан"></label>' +
         '<label>Ккал<input type="number" min="0" step="1" inputmode="decimal" data-me="kcal" value="' + esc(C.round(C.num(it.kcal, 0), 0)) + '"></label>' +
         '<label>Белки, г<input type="number" min="0" step="0.1" inputmode="decimal" data-me="p" value="' + esc(C.round(C.num(it.p, 0), 1)) + '"></label>' +
         '<label>Жиры, г<input type="number" min="0" step="0.1" inputmode="decimal" data-me="f" value="' + esc(C.round(C.num(it.f, 0), 1)) + '"></label>' +
@@ -576,8 +596,10 @@
       }
       var after = PARSER.itemPer100(it);
       var differs = C.SUM_KEYS.some(function (k) { return Math.abs(C.num(before[k], 0) - C.num(after[k], 0)) > 0.005; });
-      if (differs) {
-        var prod = upsertMyProduct(it.name, after);
+      var pieceVal = read('piece');
+      var pieceChanged = isFinite(pieceVal) && pieceVal > 0;
+      if (differs || pieceChanged) {
+        var prod = upsertMyProduct(it.name, after, null, pieceChanged ? pieceVal : 0);
         it.source = 'my';
         if (prod) it.productId = prod.id;
         savedNames.push(it.name);
@@ -1216,6 +1238,89 @@
     if (p === 'granted') toast('Уведомления включены — напоминания придут, пока открыта эта вкладка', 'ok');
     else if (p === 'denied') toast('Уведомления не разрешены — напоминания появятся на странице', 'warn');
   }
+
+  /* ================= Мост в Telegram-бот и экспорт в календарь ================= */
+  /* Кнопка «📤 В бот» видна только внутри Telegram (когда приложение открыто
+   * через web_app-кнопку бота): тогда доступен Telegram.WebApp.sendData. */
+  function tgWebApp() {
+    try {
+      var tg = window.Telegram && window.Telegram.WebApp;
+      // initData непустой только если приложение открыто внутри Telegram
+      if (tg && typeof tg.sendData === 'function' && tg.initData) return tg;
+    } catch (e) {}
+    return null;
+  }
+  function updateToBotBtn() {
+    var b = $('#btn-to-bot'); if (!b) return;
+    b.hidden = !tgWebApp();
+  }
+  function sendToBot() {
+    var tg = tgWebApp();
+    if (!tg) { toast('Откройте приложение из бота (кнопка «📲 Открыть в Telegram») — тогда данные можно отправить боту', 'warn', 6000); return; }
+    var day = todayKey();
+    var meals = (state.meals || []).filter(function (m) { return C.dateKey(m.at) === day; }).map(function (m) {
+      var items = m.items || [];
+      var sum = function (k) { return items.reduce(function (a, it) { return a + (C.num(it[k], 0) || 0); }, 0); };
+      return {
+        meal: m.mealType || 'Перекус',
+        title: m.title || items.map(function (i) { return i.name; }).join(', '),
+        grams: C.round(sum('grams'), 0),
+        kcal: Math.round(sum('kcal')),
+        p: C.round(sum('p'), 1), f: C.round(sum('f'), 1), c: C.round(sum('c'), 1)
+      };
+    });
+    try {
+      tg.sendData(JSON.stringify({ type: 'sync', day: day, meals: meals }));
+      toast(meals.length ? 'Отправлено боту: записей о питании за сегодня — ' + meals.length : 'Отправлено боту: ping (записей о питании за сегодня нет)', 'ok');
+    } catch (e) { toast('Не удалось отправить данные боту', 'err'); }
+  }
+
+  function icsEscape(s) {
+    return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  }
+  function icsLocalStamp(d) {
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  }
+  /* Экспорт активных дел с напоминаниями в файл .ics (RFC 5545): время — локальное,
+   * без тайм-зоны, чтобы календарь показал его по своему смещению. */
+  function exportICS() {
+    var tasks = (state.tasks || []).filter(function (t) {
+      return t && !t.done && t.reminderAt && !isNaN(new Date(t.reminderAt).getTime());
+    });
+    if (!tasks.length) { toast('Нет активных дел с напоминаниями для экспорта', 'warn'); return; }
+    var lines = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0',
+      'PRODID:-//SmartLife BY//Umyy den//RU', 'CALSCALE:GREGORIAN',
+      'X-WR-CALNAME:Umyy den'
+    ];
+    tasks.forEach(function (t) {
+      var at = new Date(t.reminderAt);
+      lines.push('BEGIN:VEVENT');
+      lines.push('UID:sla-' + t.id + '@smartlife.by');
+      lines.push('DTSTAMP:' + icsLocalStamp(new Date()));
+      lines.push('DTSTART:' + icsLocalStamp(at));
+      lines.push('SUMMARY:' + icsEscape(t.title || 'Дело'));
+      lines.push('BEGIN:VALARM');
+      lines.push('ACTION:DISPLAY');
+      lines.push('DESCRIPTION:' + icsEscape(t.title || 'Дело'));
+      lines.push('TRIGGER:PT0M');
+      lines.push('END:VALARM');
+      lines.push('END:VEVENT');
+    });
+    lines.push('END:VCALENDAR');
+    try {
+      var blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/calendar;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'smartlife-reminders.ics';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { try { URL.revokeObjectURL(url); a.remove(); } catch (e) {} }, 1000);
+      toast('Календарь: экспортировано дел с напоминаниями — ' + tasks.length, 'ok');
+    } catch (e) { toast('Не удалось создать файл .ics', 'err'); }
+  }
   function beep() {
     try {
       var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
@@ -1443,6 +1548,8 @@
       if (e.key === 'Escape' && p && !p.hidden && (!m || m.hidden) && !(e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName))) cancelPreview();
     });
     var nb = $('#btn-notify'); if (nb) nb.addEventListener('click', enableNotifications);
+    var tb = $('#btn-to-bot'); if (tb) tb.addEventListener('click', sendToBot);
+    var ib = $('#btn-ics'); if (ib) ib.addEventListener('click', exportICS);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) { tickReminders(); } });
     window.addEventListener('online', refreshAiStatus);
   }
@@ -1457,6 +1564,7 @@
     renderAll();
     renderPreview();
     updateNotifyBtn();
+    updateToBotBtn();
     refreshAiStatus();
     tickReminders();
     setInterval(tickReminders, 15000);

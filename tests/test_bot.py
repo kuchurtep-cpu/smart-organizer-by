@@ -22,6 +22,17 @@ from ai_bridge import parse_phrase, _merge  # noqa: E402
 from reminders import ReminderScheduler  # noqa: E402
 from shared.products import user_products_to_catalog  # noqa: E402
 
+# bot/main.py загружается под уникальным именем «bot_main», чтобы не
+# конфликтовать с backend/main.py (тоже модуль «main») при совместном
+# запуске test_bot.py и test_backend.py в одном процессе pytest.
+import importlib.util  # noqa: E402
+
+_BOT_MAIN_PATH = os.path.join(os.path.dirname(__file__), "..", "bot", "main.py")
+_spec = importlib.util.spec_from_file_location("bot_main", _BOT_MAIN_PATH)
+bot_main = importlib.util.module_from_spec(_spec)
+sys.modules["bot_main"] = bot_main
+_spec.loader.exec_module(bot_main)
+
 TZ = ZoneInfo("Europe/Minsk")
 
 
@@ -311,7 +322,7 @@ class ConfigTests(unittest.TestCase):
 
 class MainHelpersTests(unittest.TestCase):
     def test_positive_amount_and_router(self):
-        import main
+        main = bot_main
         self.assertEqual(main._positive_amount("12.50"), 12.5)
         self.assertEqual(main._positive_amount(250), 250.0)
         for bad in (None, "", "abc", 0, -5, float("nan"), float("inf")):
@@ -322,7 +333,7 @@ class MainHelpersTests(unittest.TestCase):
 
     def test_schedule_row_restore_and_cancel(self):
         import config
-        import main
+        main = bot_main
         from reminders import ReminderScheduler
 
         async def go():
@@ -356,7 +367,7 @@ class MainHelpersTests(unittest.TestCase):
 class AppLinkTests(unittest.TestCase):
     def test_install_url_and_helpers(self):
         from config import Config
-        import main
+        main = bot_main
 
         # ?install=1 добавляется к ссылке на приложение
         self.assertEqual(main._install_url("https://x.github.io/app"), "https://x.github.io/app?install=1")
@@ -369,16 +380,19 @@ class AppLinkTests(unittest.TestCase):
 
         cfg = Config(tz_name="Europe/Minsk", tz=TZ, app_url="https://x.github.io/app")
         kb = main._app_keyboard(cfg)
-        self.assertEqual(len(kb.inline_keyboard[0]), 2)
+        self.assertEqual(len(kb.inline_keyboard[0]), 3)
         self.assertEqual(kb.inline_keyboard[0][0].url, "https://x.github.io/app")
         self.assertEqual(kb.inline_keyboard[0][1].url, "https://x.github.io/app?install=1")
+        # третья кнопка открывает PWA внутри Telegram (web_app) — мост sendData
+        self.assertIsNotNone(kb.inline_keyboard[0][2].web_app)
+        self.assertEqual(kb.inline_keyboard[0][2].web_app.url, "https://x.github.io/app")
         html_text = main._app_html(cfg)
         self.assertIn("Умный день", html_text)
         self.assertIn("install=1", html_text)
 
     def test_app_command_access(self):
         from config import Config
-        import main
+        main = bot_main
 
         class FakeStorage:
             async def is_allowed(self, user_id, allowed):
@@ -404,6 +418,36 @@ class AppLinkTests(unittest.TestCase):
             self.assertIn("APP_URL", m3.answers[0])
 
         run(go())
+
+
+class WebAppBridgeTests(unittest.TestCase):
+    """Мост из PWA в бот: нормализация данных Telegram.WebApp.sendData."""
+
+    def test_webapp_meals_normalization(self):
+        main = bot_main
+        # корректный payload — нормализация полей и обрезка мусора
+        payload = {"type": "sync", "day": "2026-12-29", "meals": [
+            {"meal": "  Завтрак ", "title": "  овсянка   200 г ", "grams": 200, "kcal": 220, "p": 6, "f": 4, "c": 40},
+            {"title": "хлебец"},  # meal по умолчанию — Перекус
+            "мусор",  # не словарь — пропускается
+            {"title": "   "},  # пустой title — пропускается
+        ]}
+        meals = main._webapp_meals(payload)
+        self.assertEqual(len(meals), 2)
+        self.assertEqual(meals[0]["meal"], "Завтрак")
+        self.assertEqual(meals[0]["title"], "овсянка 200 г")
+        self.assertEqual(meals[1]["meal"], "Перекус")
+        # не-JSON и пустой payload — пустой список, без исключения
+        self.assertEqual(main._webapp_meals(None), [])
+        self.assertEqual(main._webapp_meals({"type": "sync"}), [])
+        self.assertEqual(main._webapp_meals({"meals": "не список"}), [])
+
+    def test_webapp_meals_caps_and_truncates(self):
+        main = bot_main
+        # не более 50 приёмов пищи; title обрезается до 160 символов
+        meals = main._webapp_meals({"meals": [{"title": "я" * 300}] * 80})
+        self.assertEqual(len(meals), 50)
+        self.assertEqual(len(meals[0]["title"]), 160)
 
 
 class AIBridgeTests(unittest.TestCase):
@@ -576,7 +620,7 @@ def _food_draft(ai_items: bool = True) -> dict:
 
 class FoodDraftHandlerTests(unittest.TestCase):
     def test_preview_tags_and_save_button_only_for_ai_items(self):
-        import main
+        main = bot_main
 
         now = datetime(2026, 12, 27, 12, 0, tzinfo=TZ)
         text = main._draft_preview(_food_draft(True), now, "ИИ: qwen/qwen4-35b-a3b")
@@ -599,7 +643,7 @@ class FoodDraftHandlerTests(unittest.TestCase):
 
     def test_on_text_shows_save_button_and_uses_user_catalog(self):
         import config
-        import main
+        main = bot_main
 
         async def go():
             tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -638,7 +682,7 @@ class FoodDraftHandlerTests(unittest.TestCase):
 
     def test_save_callback_saves_ai_items_keeps_pending_and_next_query_is_my(self):
         import config
-        import main
+        main = bot_main
 
         async def go():
             tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -714,7 +758,7 @@ class FoodDraftHandlerTests(unittest.TestCase):
 class TaskCommandsTests(unittest.TestCase):
     def test_start_bootstrap_only_first_user(self):
         from config import Config
-        import main
+        main = bot_main
 
         async def go():
             tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -754,7 +798,7 @@ class TaskCommandsTests(unittest.TestCase):
     def test_tasks_and_done_handlers(self):
         from aiogram.filters import CommandObject
         from config import Config
-        import main
+        main = bot_main
 
         async def go():
             tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)

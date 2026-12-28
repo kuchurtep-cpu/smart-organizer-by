@@ -28,6 +28,8 @@
         <span id="ai-status" class="status status--local" title="Проверка ИИ-бэкенда…"><i></i><span>Локальный разбор</span></span>
         <button id="btn-install" class="icon-btn" type="button" title="Установить приложение на телефон" aria-label="Установить приложение" hidden>📲</button>
         <button id="btn-notify" class="icon-btn" type="button" title="Уведомления браузера" aria-label="Уведомления">🔔</button>
+        <button id="btn-to-bot" class="icon-btn" type="button" title="Отправить данные в Telegram-бот" aria-label="Отправить в бот" hidden>📤</button>
+        <button id="btn-ics" class="icon-btn" type="button" title="Экспорт дел с напоминаниями в календарь (.ics)" aria-label="Экспорт в календарь">📅</button>
       </div>
     </div>
   </header>
@@ -148,7 +150,7 @@
             <label class="inline-check" title="Сохранить продукт в «Мои продукты» — потом можно изменить КБЖУ по этикетке"><input id="food-save-my" type="checkbox" checked> Сохранить в «Мои продукты»</label>
             <button class="btn" type="submit">Добавить</button>
           </form>
-          <p class="note" id="food-form-hint">В справочнике 122 популярных продукта и типовых блюда; «Мои продукты» важнее справочника. Отметьте «Сохранить в „Мои продукты“» или нажмите на запись в дневнике, чтобы поправить КБЖУ по этикетке — веб и бот будут считать по вашим значениям. Для сложного блюда опишите его словами в умном вводе — ИИ оценит состав (метка «ИИ ~»).</p>
+          <p class="note" id="food-form-hint">В справочнике 123 популярных продукта и типовых блюда; «Мои продукты» важнее справочника. Отметьте «Сохранить в „Мои продукты“» или нажмите на запись в дневнике, чтобы поправить КБЖУ по этикетке — веб и бот будут считать по вашим значениям. Для сложного блюда опишите его словами в умном вводе — ИИ оценит состав (метка «ИИ ~»).</p>
         </div>
       </div>
       <div class="card">
@@ -242,6 +244,7 @@
   </div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="./products.js"></script>
   <script src="./core.js"></script>
   <script src="./parser.js"></script>

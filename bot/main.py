@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import math
 import secrets
@@ -23,7 +24,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, Message, WebAppInfo
 
 from ai_bridge import parse_phrase
 from config import Config, get_config
@@ -66,10 +67,17 @@ def _install_url(app_url: str) -> str:
 def _app_keyboard(cfg: Config) -> InlineKeyboardMarkup | None:
     if not cfg.app_url:
         return None
-    return InlineKeyboardMarkup(inline_keyboard=[[
+    row: list[InlineKeyboardButton] = [
         InlineKeyboardButton(text="📱 Открыть приложение", url=cfg.app_url),
         InlineKeyboardButton(text="⬇️ Установить на телефон", url=_install_url(cfg.app_url)),
-    ]])
+    ]
+    # Кнопка с web_app открывает PWA внутри Telegram: тогда в приложении доступна
+    # Telegram.WebApp.sendData — кнопка «📤 В бот» в приложении шлёт данные сюда.
+    try:
+        row.append(InlineKeyboardButton(text="📲 Открыть в Telegram", web_app=WebAppInfo(url=cfg.app_url)))
+    except Exception:
+        log.debug("WebAppInfo недоступен в этой версии aiogram", exc_info=True)
+    return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
 def _app_html(cfg: Config) -> str:
@@ -159,6 +167,90 @@ async def cmd_app(message: Message, storage: Storage, cfg: Config) -> None:
         await message.answer("⚠️ APP_URL не задан в bot/.env — ссылка на приложение недоступна.")
         return
     await message.answer(_app_html(cfg), reply_markup=_app_keyboard(cfg))
+
+
+# --- данные из веб-приложения (Telegram.WebApp.sendData) ---
+
+def _webapp_meals(payload: dict) -> list[dict]:
+    """Нормализует список приёмов пищи из веб-приложения: [{meal, title, grams, kcal, p, f, c}]."""
+    if not isinstance(payload, dict):
+        return []
+    raw = payload.get("meals")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    for it in raw[:50]:
+        if not isinstance(it, dict):
+            continue
+        title = " ".join(str(it.get("title") or "").split())[:160]
+        if not title:
+            continue
+        out.append({
+            "meal": " ".join(str(it.get("meal") or "Перекус").split())[:40] or "Перекус",
+            "title": title,
+            "grams": it.get("grams"),
+            "kcal": it.get("kcal"),
+            "p": it.get("p"),
+            "f": it.get("f"),
+            "c": it.get("c"),
+        })
+    return out
+
+
+@router.message(F.web_app_data)
+async def on_web_app_data(message: Message, storage: Storage, cfg: Config) -> None:
+    """Мост из PWA в бот: кнопка «📤 В бот» в приложении шлёт JSON через sendData.
+
+    Поддерживаемые типы: «meal» (один приём пищи), «sync» (список за сегодня)
+    и «ping» (проверка связи — бот отвечает сводкой за сегодня).
+    """
+    if not await _check_access(message, storage, cfg):
+        return
+    user_id = message.from_user.id if message.from_user else 0
+    raw = message.web_app_data.data if message.web_app_data else ""
+    try:
+        payload = json.loads(raw or "")
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        await message.answer("⚠️ Не понял данные из приложения — отправлено не JSON.")
+        return
+
+    kind = str(payload.get("type") or "")
+    now = datetime.now(cfg.tz)
+    now_iso = now.replace(microsecond=0).isoformat()
+
+    if kind == "ping":
+        meals = await storage.meals_on(user_id, now_iso)
+        kcal = round(sum(r["calories"] or 0 for r in meals))
+        await message.answer(
+            "✅ Связь с приложением есть.\n"
+            f"Сегодня в боте: приёмов пищи — {len(meals)}" + (f", ≈ {kcal} ккал" if meals else "") + "."
+        )
+        return
+
+    if kind in ("meal", "sync"):
+        meals = _webapp_meals(payload)
+        if not meals:
+            await message.answer("⚠️ В данных приложения нет приёмов пищи для записи.")
+            return
+        total_kcal = 0.0
+        for m in meals:
+            try:
+                kcal = float(m["kcal"]) if m["kcal"] is not None else None
+            except (TypeError, ValueError):
+                kcal = None
+            if kcal:
+                total_kcal += kcal
+            await storage.add_meal(user_id, m["meal"], m["title"], m["grams"], kcal,
+                                   m["p"], m["f"], m["c"], False, now_iso)
+        note = f"🍽 Из приложения записано приёмов пищи: {len(meals)}"
+        if total_kcal:
+            note += f" ≈ {round(total_kcal)} ккал"
+        await message.answer(note)
+        return
+
+    await message.answer("⚠️ Неизвестный тип данных из приложения: " + html.escape(kind[:40] or "(пусто)"))
 
 
 # --- свободный текст: разбор -> черновик -> подтверждение ---
