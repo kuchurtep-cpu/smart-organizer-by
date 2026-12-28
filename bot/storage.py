@@ -5,8 +5,18 @@
 """
 from __future__ import annotations
 
-import aiosqlite
+import sys
 from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+
+# Корень проекта — чтобы импортировать общий модуль shared.products (единый справочник).
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from shared.products import norm as norm_name  # noqa: E402
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -67,6 +77,26 @@ CREATE TABLE IF NOT EXISTS price_history (
     at          TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_prices_user ON price_history(user_id, name);
+CREATE TABLE IF NOT EXISTS user_products (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id         INTEGER NOT NULL,
+    name            TEXT NOT NULL,
+    normalized_name TEXT NOT NULL,
+    aliases         TEXT NOT NULL DEFAULT '',
+    kcal            REAL NOT NULL DEFAULT 0,
+    protein         REAL NOT NULL DEFAULT 0,
+    fat             REAL NOT NULL DEFAULT 0,
+    carbs           REAL NOT NULL DEFAULT 0,
+    fiber           REAL NOT NULL DEFAULT 0,
+    vit_c           REAL NOT NULL DEFAULT 0,
+    vit_d           REAL NOT NULL DEFAULT 0,
+    vit_b12         REAL NOT NULL DEFAULT 0,
+    iron            REAL NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    UNIQUE(user_id, normalized_name)
+);
+CREATE INDEX IF NOT EXISTS idx_user_products_user ON user_products(user_id);
 """
 
 
@@ -217,6 +247,75 @@ class Storage:
             (user_id, day_iso),
         ) as cur:
             return await cur.fetchall()
+
+    # --- «Мои продукты» (личный справочник КБЖУ, приоритетнее базового) ---
+
+    async def save_user_product(self, user_id: int, name: str, per100: dict[str, Any],
+                                now_iso: str, aliases: list[str] | None = None) -> int:
+        """Сохраняет или обновляет продукт пользователя. per100 — КБЖУ на 100 г."""
+        clean_name = " ".join(str(name or "").split())[:120]
+        nn = norm_name(clean_name)
+        if not nn:
+            raise ValueError("Пустое название продукта")
+        alias_list: list[str] = []
+        for a in (aliases or []):
+            na = norm_name(a)
+            if na and na != nn and na not in alias_list:
+                alias_list.append(na)
+
+        def pos(key: str) -> float:
+            try:
+                v = float((per100 or {}).get(key) or 0)
+            except (TypeError, ValueError):
+                return 0.0
+            return v if v > 0 else 0.0
+
+        values = (
+            clean_name, "|".join(alias_list),
+            pos("kcal"), pos("p"), pos("f"), pos("c"), pos("fib"),
+            pos("C"), pos("D"), pos("B12"), pos("Fe"),
+            now_iso, now_iso,
+        )
+        await self.db.execute(
+            "INSERT INTO user_products(user_id, name, normalized_name, aliases, kcal, protein, fat, carbs,"
+            " fiber, vit_c, vit_d, vit_b12, iron, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(user_id, normalized_name) DO UPDATE SET"
+            " name=excluded.name,"
+            " aliases=CASE WHEN excluded.aliases<>'' THEN excluded.aliases ELSE user_products.aliases END,"
+            " kcal=excluded.kcal, protein=excluded.protein, fat=excluded.fat, carbs=excluded.carbs,"
+            " fiber=excluded.fiber, vit_c=excluded.vit_c, vit_d=excluded.vit_d, vit_b12=excluded.vit_b12,"
+            " iron=excluded.iron, updated_at=excluded.updated_at",
+            (user_id, values[0], nn) + values[1:],
+        )
+        await self.db.commit()
+        async with self.db.execute(
+            "SELECT id FROM user_products WHERE user_id=? AND normalized_name=?", (user_id, nn)
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row["id"]) if row else 0
+
+    async def list_user_products(self, user_id: int) -> list[aiosqlite.Row]:
+        async with self.db.execute(
+            "SELECT * FROM user_products WHERE user_id=? ORDER BY name COLLATE NOCASE", (user_id,)
+        ) as cur:
+            return await cur.fetchall()
+
+    async def get_user_product(self, user_id: int, name: str) -> aiosqlite.Row | None:
+        nn = norm_name(name)
+        async with self.db.execute(
+            "SELECT * FROM user_products WHERE user_id=? AND normalized_name=?", (user_id, nn)
+        ) as cur:
+            return await cur.fetchone()
+
+    async def delete_user_product(self, user_id: int, name: str) -> bool:
+        # удаляем по нормализованному имени (SQLite lower() не работает с кириллицей)
+        nn = norm_name(name)
+        cur = await self.db.execute(
+            "DELETE FROM user_products WHERE user_id=? AND normalized_name=?", (user_id, nn)
+        )
+        await self.db.commit()
+        return cur.rowcount > 0
 
     # --- расходы ---
 

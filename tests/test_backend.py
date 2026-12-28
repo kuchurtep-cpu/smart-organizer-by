@@ -64,6 +64,54 @@ class ParserUnitTests(unittest.TestCase):
         out2 = ai_parser.sanitize_payload({"type": "task", "title": "X", "reminder_time": "мусор"})
         self.assertIsNone(out2["reminder_time"])
 
+    def test_food_prompt_rules(self):
+        p = ai_parser.SYSTEM_PROMPT
+        # вес по умолчанию — готовый продукт; сырой/сухой только при явном указании
+        self.assertIn("ГОТОВОГО", p)
+        self.assertIn("сухой", p)
+        self.assertIn("Считай сухой/сырой вес", p)
+        # округление и запрет случайного разброса
+        self.assertIn("Округляй значения", p)
+        self.assertIn("Не добавляй случайный разброс", p)
+        # известные продукты не выдумываются — их подставит справочник
+        self.assertIn("из справочника", p)
+
+    def test_food_resolution_hierarchy_and_raw_cooked(self):
+        import shared.products as sp
+        base = sp.load_base_products()
+        draft = {"type": "food", "title": "Гречка и блюдо шефа", "calories": 9999, "items": [
+            {"name": "Гречка", "grams": 200, "calories": 999, "protein": 99, "fat": 99, "carbs": 99},
+            {"name": "Авторское блюдо шефа", "grams": 250, "calories": 512, "protein": 25.5, "fat": 20.2, "carbs": 44.4},
+        ]}
+        out = sp.resolve_food_draft(draft, my_products=[], base_products=base)
+        self.assertEqual(out["items"][0]["name"], "Гречка варёная")
+        self.assertEqual(out["items"][0]["source"], "base")
+        self.assertEqual(out["items"][0]["kcal"], 220)
+        self.assertEqual(out["items"][1]["source"], "ai")
+        self.assertEqual(out["items"][1]["kcal"], 512)
+        self.assertEqual(out["calories"], 220 + 512)
+        self.assertTrue(out["has_ai_estimate"])
+
+        # «Мои продукты» строго важнее базового справочника
+        my = [{"id": "u1", "name": "Гречка", "state": "any", "per100": {"kcal": 150, "p": 5, "f": 1, "c": 30},
+               "aliases": ["гречка"], "source": "my"}]
+        out2 = sp.resolve_food_draft(draft, my_products=my, base_products=base)
+        self.assertEqual(out2["items"][0]["name"], "Гречка")
+        self.assertEqual(out2["items"][0]["source"], "my")
+        self.assertEqual(out2["items"][0]["kcal"], 300)
+        self.assertEqual(out2["calories"], 300 + 512)
+
+        # сырое/готовое разделение одинаково в Python и JS
+        cases = [
+            ("200 г гречки", "Гречка варёная"), ("200 г сухой гречки", "Гречка сухая крупа"),
+            ("200 г риса", "Рис варёный"), ("200 г сухого риса", "Рис сухой"),
+            ("200 г куриной грудки", "Куриная грудка (готовая)"), ("200 г сырой куриной грудки", "Куриная грудка (сырая)"),
+            ("200 г овсянки", "Овсянка на воде"), ("200 г сухой овсянки", "Овсяные хлопья (сухие)"),
+            ("200 г макарон", "Макароны варёные"), ("200 г сухих макарон", "Макароны сухие"),
+        ]
+        for phrase, expected in cases:
+            self.assertEqual(sp.match_product(phrase, base)["name"], expected, phrase)
+
 
 class ProxyIpTests(unittest.TestCase):
     """Определение IP клиента для rate limit за reverse-proxy."""

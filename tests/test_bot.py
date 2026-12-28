@@ -14,11 +14,13 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "bot"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from storage import Storage, fmt_byn  # noqa: E402
 from local_parser import parse_local  # noqa: E402
 from ai_bridge import parse_phrase, _merge  # noqa: E402
 from reminders import ReminderScheduler  # noqa: E402
+from shared.products import user_products_to_catalog  # noqa: E402
 
 TZ = ZoneInfo("Europe/Minsk")
 
@@ -127,6 +129,34 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(fmt_byn(1005), "10,05")
         self.assertEqual(fmt_byn(-250), "-2,50")
 
+    def test_user_products_crud_and_isolation(self):
+        async def go():
+            s = self.storage
+            pid = await s.save_user_product(1, "Мой творог", {"kcal": 150, "p": 12, "f": 5, "c": 8}, "2026-12-27T10:00:00")
+            self.assertGreater(pid, 0)
+            rows = await s.list_user_products(1)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["normalized_name"], "мой творог")
+            # обновление по нормализованному имени (регистр/ё), без дубля
+            pid2 = await s.save_user_product(1, "мой творог", {"kcal": 160, "p": 13, "f": 5, "c": 8}, "2026-12-27T10:05:00")
+            self.assertEqual(pid2, pid)
+            rows = await s.list_user_products(1)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["kcal"], 160)
+            got = await s.get_user_product(1, "Мой творог")
+            self.assertEqual(got["protein"], 13)
+            # у другого пользователя свой набор продуктов
+            self.assertIsNone(await s.get_user_product(2, "Мой творог"))
+            await s.save_user_product(2, "Мой творог", {"kcal": 100}, "2026-12-27T10:10:00")
+            self.assertEqual(len(await s.list_user_products(1)), 1)
+            self.assertEqual(len(await s.list_user_products(2)), 1)
+            self.assertEqual((await s.get_user_product(2, "мой творог"))["kcal"], 100)
+            self.assertTrue(await s.delete_user_product(1, "Мой творог"))
+            self.assertFalse(await s.delete_user_product(1, "Мой творог"))
+            self.assertIsNone(await s.get_user_product(1, "Мой творог"))
+            self.assertIsNotNone(await s.get_user_product(2, "Мой творог"))
+        run(go())
+
 
 class LocalParserTests(unittest.TestCase):
     NOW = datetime(2026, 12, 27, 12, 0, 0, tzinfo=TZ)
@@ -157,6 +187,60 @@ class LocalParserTests(unittest.TestCase):
         self.assertEqual(d["meal_type"], "Обед")  # 12:00 -> обед
         d2 = parse_local("На завтрак съел овсянку", datetime(2026, 12, 27, 8, 0, tzinfo=TZ))
         self.assertEqual(d2["meal_type"], "Завтрак")
+
+    def test_food_catalog_matches_web_values(self):
+        # те же цифры, что в веб-приложении и data/products_base.json
+        d = parse_local("Съел 200 г гречки", self.NOW)
+        self.assertEqual(d["items"][0]["name"], "Гречка варёная")
+        self.assertEqual(d["items"][0]["source"], "base")
+        self.assertEqual(d["calories"], 220)
+        self.assertEqual(d["weight_grams"], 200)
+        self.assertEqual(d["protein"], 25.2)  # как в справочнике: 12.6 г на 100 г
+        self.assertEqual(set(d["vitamins"].keys()), {"C", "D", "B12", "iron"})
+        self.assertFalse(d["has_ai_estimate"])
+        # сырое/сухое — только при явном маркере, по умолчанию готовое
+        raw = parse_local("Съел 200 г сухой гречки", self.NOW)
+        self.assertEqual(raw["items"][0]["name"], "Гречка сухая крупа")
+        self.assertEqual(raw["calories"], 658)
+        self.assertEqual(parse_local("Съел 200 г риса", self.NOW)["calories"], 260)
+        self.assertEqual(parse_local("Съел 200 г сухого риса", self.NOW)["calories"], 688)
+        self.assertEqual(parse_local("Съел 200 г куриной грудки", self.NOW)["calories"], 330)
+        self.assertEqual(parse_local("Съел 200 г сырой куриной грудки", self.NOW)["calories"], 240)
+        self.assertEqual(parse_local("Съел 200 г овсянки", self.NOW)["calories"], 176)
+        self.assertEqual(parse_local("Съел 200 г сухой овсянки", self.NOW)["calories"], 704)
+        mac = parse_local("Съел 200 г сухих макарон", self.NOW)
+        self.assertEqual(mac["items"][0]["name"], "Макароны сухие")
+        self.assertEqual(mac["calories"], 688)
+        self.assertEqual(parse_local("Съел 200 г макарон", self.NOW)["calories"], 300)
+        # несколько продуктов в одной фразе
+        two = parse_local("Съел 2 яйца и 200 г гречки", self.NOW)
+        self.assertEqual(len(two["items"]), 2)
+        self.assertEqual(two["calories"], 173 + 220)
+        # сложное блюдо, которого нет в справочнике, остаётся заготовкой для ИИ
+        unknown = parse_local("Съел жареного осьминога", self.NOW)
+        self.assertEqual(unknown["type"], "food")
+        self.assertEqual(unknown["items"], [])
+        self.assertNotIn("has_ai_estimate", unknown)
+
+    def test_food_my_products_priority(self):
+        my = [{
+            "id": "u1", "name": "Гречка", "state": "any", "aliases": ["гречка"],
+            "per100": {"kcal": 150, "p": 5, "f": 1, "c": 30}, "source": "my",
+        }, {
+            "id": "u2", "name": "Мой протеиновый батончик", "state": "any", "aliases": ["протеиновый батончик"],
+            "per100": {"kcal": 380, "p": 30, "f": 12, "c": 35}, "source": "my",
+        }]
+        d = parse_local("Съел 200 г гречки", self.NOW, user_products=my)
+        self.assertEqual(d["items"][0]["name"], "Гречка")
+        self.assertEqual(d["items"][0]["source"], "my")
+        self.assertEqual(d["calories"], 300)
+        # без «Моих продуктов» — базовый справочник
+        self.assertEqual(parse_local("Съел 200 г гречки", self.NOW)["items"][0]["name"], "Гречка варёная")
+        # продукт, которого нет в базе, но есть у пользователя
+        d2 = parse_local("Съел протеиновый батончик", self.NOW, user_products=my)
+        self.assertEqual(d2["items"][0]["name"], "Мой протеиновый батончик")
+        self.assertEqual(d2["items"][0]["source"], "my")
+        self.assertGreater(d2["calories"], 0)
 
     def test_task_reminder_time(self):
         d = parse_local("Напомни в 18:30 купить хлеб", self.NOW)
@@ -351,6 +435,69 @@ class AIBridgeTests(unittest.TestCase):
         self.assertEqual(out3["source"], "ai")
         self.assertEqual(out3["model"], "qwen/qwen4-35b-a3b")
 
+    def test_local_food_phrase_uses_catalog(self):
+        import ai_bridge
+
+        async def go():
+            d = await parse_phrase("Съел 200 г сухих макарон", datetime(2026, 12, 27, 12, 0, tzinfo=TZ),
+                                   backend_url="", backend_token="")
+            self.assertEqual(d["source"], "local")
+            self.assertEqual(d["type"], "food")
+            self.assertEqual(d["items"][0]["name"], "Макароны сухие")
+            self.assertEqual(d["calories"], 688)
+            self.assertFalse(d["has_ai_estimate"])
+            # «Мои продукты» передаются в локальный разбор и важнее базы
+            my = [{"id": "u1", "name": "Гречка", "state": "any", "aliases": ["гречка"],
+                   "per100": {"kcal": 150, "p": 5, "f": 1, "c": 30}, "source": "my"}]
+            d2 = await parse_phrase("Съел 200 г гречки", datetime(2026, 12, 27, 12, 0, tzinfo=TZ),
+                                    backend_url="", backend_token="", user_products=my)
+            self.assertEqual(d2["items"][0]["source"], "my")
+            self.assertEqual(d2["calories"], 300)
+            # заготовка без продуктов не превращается в «оценку ИИ»
+            d3 = await parse_phrase("Съел жареного осьминога", datetime(2026, 12, 27, 12, 0, tzinfo=TZ),
+                                    backend_url="", backend_token="")
+            self.assertEqual(d3["items"], [])
+            self.assertFalse(d3.get("has_ai_estimate"))
+            self.assertTrue(hasattr(ai_bridge, "_finalize"))
+
+        run(go())
+
+    def test_ai_food_resolved_by_hierarchy(self):
+        import ai_bridge
+
+        local = parse_local("Съел гречку и авторское блюдо шефа", datetime(2026, 12, 27, 12, 0, tzinfo=TZ))
+        ai = {"type": "food", "title": "Гречка и блюдо шефа", "source": "ai", "model": "qwen/qwen4-35b-a3b",
+              "meal_type": "Обед",
+              "items": [
+                  {"name": "Гречка", "grams": 200, "calories": 999, "protein": 99, "fat": 99, "carbs": 99},
+                  {"name": "Авторское блюдо шефа", "grams": 250, "calories": 512, "protein": 25.5, "fat": 20.2, "carbs": 44.4},
+              ]}
+        out = ai_bridge._finalize(_merge(local, ai), None, None)
+        self.assertEqual(out["source"], "ai")
+        self.assertEqual(out["items"][0]["name"], "Гречка варёная")
+        self.assertEqual(out["items"][0]["source"], "base")
+        self.assertEqual(out["items"][0]["kcal"], 220)
+        self.assertEqual(out["items"][1]["source"], "ai")
+        self.assertEqual(out["items"][1]["kcal"], 512)
+        self.assertEqual(out["calories"], 220 + 512)
+        self.assertTrue(out["has_ai_estimate"])
+
+        # «Мои продукты» строго важнее базы и ответа ИИ
+        my = [{"id": "u1", "name": "Гречка", "state": "any", "aliases": ["гречка"],
+               "per100": {"kcal": 150, "p": 5, "f": 1, "c": 30}, "source": "my"}]
+        out2 = ai_bridge._finalize(_merge(local, ai), my, None)
+        self.assertEqual(out2["items"][0]["name"], "Гречка")
+        self.assertEqual(out2["items"][0]["source"], "my")
+        self.assertEqual(out2["items"][0]["kcal"], 300)
+        self.assertEqual(out2["calories"], 300 + 512)
+
+        # только известные продукты — оценка ИИ не нужна
+        ai_known = {"type": "food", "title": "Гречка", "source": "ai",
+                    "items": [{"name": "Гречка", "grams": 200, "calories": 999}]}
+        out3 = ai_bridge._finalize(_merge(local, ai_known), None, None)
+        self.assertEqual(out3["items"][0]["source"], "base")
+        self.assertFalse(out3["has_ai_estimate"])
+
 
 class ReminderCatchupTests(unittest.TestCase):
     def test_split_send_vs_mark(self):
@@ -383,8 +530,27 @@ class FakeMessage:
         self.from_user = FakeUser(uid)
         self.text = text
         self.answers: list[str] = []
+        self.edits: list[str] = []
+        self.answer_markups: list = []
+        self.edit_markups: list = []
 
     async def answer(self, text: str, **kwargs) -> None:
+        self.answers.append(text)
+        self.answer_markups.append(kwargs.get("reply_markup"))
+
+    async def edit_text(self, text: str, **kwargs) -> None:
+        self.edits.append(text)
+        self.edit_markups.append(kwargs.get("reply_markup"))
+
+
+class FakeCallback:
+    def __init__(self, uid: int, data: str, message: FakeMessage | None = None):
+        self.from_user = FakeUser(uid)
+        self.data = data
+        self.message = message or FakeMessage(uid)
+        self.answers: list[str] = []
+
+    async def answer(self, text: str = "", **kwargs) -> None:
         self.answers.append(text)
 
 
@@ -395,6 +561,154 @@ class FakeSched:
     def cancel(self, task_id: int) -> bool:
         self.cancelled.append(task_id)
         return True
+
+
+def _food_draft(ai_items: bool = True) -> dict:
+    items = [{"name": "Гречка", "grams": 200, "kcal": 220, "p": 6.8, "f": 1.8, "c": 44.4,
+              "source": "base"}]
+    if ai_items:
+        items.append({"name": "Авторское блюдо шефа", "grams": 150, "kcal": 300, "p": 6, "f": 15, "c": 36, "source": "ai"})
+    return {"type": "food", "title": "Гречка и авторское блюдо шефа", "meal_type": "Обед",
+            "weight_grams": 350, "calories": 520, "protein": 12.8, "fat": 16.8, "carbs": 80.4,
+            "vitamins": {"C": 0, "D": 0, "B12": 0, "iron": 2.5}, "items": items,
+            "source": "ai", "model": "qwen/qwen4-35b-a3b", "has_ai_estimate": ai_items}
+
+
+class FoodDraftHandlerTests(unittest.TestCase):
+    def test_preview_tags_and_save_button_only_for_ai_items(self):
+        import main
+
+        now = datetime(2026, 12, 27, 12, 0, tzinfo=TZ)
+        text = main._draft_preview(_food_draft(True), now, "ИИ: qwen/qwen4-35b-a3b")
+        self.assertIn("[База]", text)
+        self.assertIn("[ИИ ~]", text)
+        self.assertIn("(оценка ИИ)", text)
+        self.assertIn("💾 В мои продукты", text)
+        kb = main._draft_keyboard(_food_draft(True), "tok")
+        datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("sl:save:tok", datas)
+        self.assertIn("sl:ok:tok", datas)
+        self.assertIn("sl:no:tok", datas)
+        # если все позиции из справочника — кнопки сохранения нет, и оценка ИИ не упоминается
+        kb2 = main._draft_keyboard(_food_draft(False), "tok")
+        datas2 = [b.callback_data for row in kb2.inline_keyboard for b in row]
+        self.assertNotIn("sl:save:tok", datas2)
+        text2 = main._draft_preview(_food_draft(False), now, "ИИ: qwen")
+        self.assertNotIn("(оценка ИИ)", text2)
+        self.assertIn("без оценки ИИ", text2)
+
+    def test_on_text_shows_save_button_and_uses_user_catalog(self):
+        import config
+        import main
+
+        async def go():
+            tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+            tmp.close()
+            s = Storage(tmp.name)
+            await s.open()
+            orig = main.parse_phrase
+            seen = {}
+
+            async def fake_parse(text, now, backend_url="", backend_token="", timeout=20.0,
+                                 user_products=None, base_products=None):
+                seen["user_products"] = user_products
+                return _food_draft(True)
+
+            try:
+                cfg = config.Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,))
+                await s.save_user_product(1, "Гречка", {"kcal": 150, "p": 5, "f": 1, "c": 30}, "2026-12-27T10:00:00")
+                main.parse_phrase = fake_parse
+                msg = FakeMessage(1, "Съел гречку и авторское блюдо шефа")
+                await main.on_text(msg, s, cfg)
+                self.assertEqual(len(msg.answers), 1)
+                self.assertIn("[ИИ ~]", msg.answers[0])
+                kb = msg.answer_markups[0]
+                datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+                self.assertTrue(any(d.startswith("sl:save:") for d in datas))
+                self.assertEqual(len(seen["user_products"]), 1)
+                self.assertEqual(seen["user_products"][0]["name"], "Гречка")
+                self.assertEqual(seen["user_products"][0]["source"], "my")
+                main._pending.clear()
+            finally:
+                main.parse_phrase = orig
+                await s.close()
+                os.unlink(tmp.name)
+
+        run(go())
+
+    def test_save_callback_saves_ai_items_keeps_pending_and_next_query_is_my(self):
+        import config
+        import main
+
+        async def go():
+            tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+            tmp.close()
+            s = Storage(tmp.name)
+            await s.open()
+            try:
+                cfg = config.Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,))
+                main._pending.clear()
+                draft = _food_draft(True)
+                main._remember_pending("tok1", 1, draft)
+
+                # чужой пользователь не может сохранить себе чужой черновик
+                foreign = FakeCallback(2, "sl:save:tok1")
+                await main.on_confirm(foreign, s, FakeSched(), cfg)
+                self.assertIn("чужой", foreign.answers[0])
+                self.assertEqual(await s.list_user_products(2), [])
+                self.assertIn("tok1", main._pending)
+
+                cb = FakeCallback(1, "sl:save:tok1")
+                await main.on_confirm(cb, s, FakeSched(), cfg)
+                self.assertIn("Сохранено в мои продукты", cb.answers[0])
+                self.assertIn("Сохранено в «Мои продукты»", cb.message.edits[0])
+                self.assertIn("Авторское блюдо шефа", cb.message.edits[0])
+                # черновик остался в _pending, кнопки «Записать/Отмена» на месте
+                self.assertIn("tok1", main._pending)
+                kb = cb.message.edit_markups[0]
+                datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+                self.assertNotIn("sl:save:tok1", datas)
+                self.assertIn("sl:ok:tok1", datas)
+                self.assertIn("sl:no:tok1", datas)
+
+                rows = await s.list_user_products(1)
+                self.assertEqual([r["name"] for r in rows], ["Авторское блюдо шефа"])
+                self.assertAlmostEqual(rows[0]["kcal"], 200.0, places=0)  # 300 ккал / 150 г * 100
+                self.assertAlmostEqual(rows[0]["protein"], 4.0, places=1)
+                # позиция в черновике стала «Моей», оценок ИИ больше нет
+                self.assertEqual(draft["items"][1]["source"], "my")
+                self.assertFalse(main._has_ai_items(draft))
+                self.assertEqual(main._ai_food_items(draft), [])
+
+                # повторный клик — сохранять нечего, но черновик жив
+                cb2 = FakeCallback(1, "sl:save:tok1")
+                await main.on_confirm(cb2, s, FakeSched(), cfg)
+                self.assertIn("нечего", cb2.answers[0])
+                self.assertIn("tok1", main._pending)
+
+                # следующая фраза берёт значение из «Моих продуктов» без ИИ
+                catalog = user_products_to_catalog(rows)
+                nxt = parse_local("Съел 150 г авторского блюда шефа", datetime(2026, 12, 27, 12, 0, tzinfo=TZ),
+                                  user_products=catalog)
+                self.assertEqual(nxt["items"][0]["name"], "Авторское блюдо шефа")
+                self.assertEqual(nxt["items"][0]["source"], "my")
+                self.assertAlmostEqual(nxt["calories"], 300, delta=2)
+
+                # ✅ по-прежнему записывает приём пищи, но уже без пометки «оценка ИИ»
+                ok = FakeCallback(1, "sl:ok:tok1")
+                await main.on_confirm(ok, s, FakeSched(), cfg)
+                self.assertNotIn("tok1", main._pending)
+                self.assertIn("Приём пищи записан", ok.message.edits[0])
+                self.assertNotIn("оценка ИИ", ok.message.edits[0])
+                meals = await s.meals_on(1, datetime.now(cfg.tz).date().isoformat())
+                self.assertEqual(len(meals), 1)
+                self.assertEqual(meals[0]["ai_estimated"], 0)
+            finally:
+                main._pending.clear()
+                await s.close()
+                os.unlink(tmp.name)
+
+        run(go())
 
 
 class TaskCommandsTests(unittest.TestCase):

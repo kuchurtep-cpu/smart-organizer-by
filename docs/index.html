@@ -134,6 +134,7 @@
         <div class="card">
           <div class="card-head"><h2>Дневник питания</h2><input id="food-date" type="date" aria-label="Дата дневника"></div>
           <div id="food-diary"></div>
+          <p class="note">Нажмите на запись (или ✎), чтобы изменить КБЖУ за порцию — например, по этикетке; значения на 100 г сохранятся в «Мои продукты». Метки: <span class="src-badge src-badge--my">Мой</span> ваши продукты · <span class="src-badge src-badge--base">База</span> справочник · <span class="src-badge src-badge--ai">ИИ ~</span> оценка ИИ.</p>
         </div>
         <div class="card">
           <div class="card-head"><h2>Добавить продукт вручную</h2></div>
@@ -144,9 +145,10 @@
             <input id="food-product" type="text" list="products-datalist" placeholder="Продукт: гречка, творог 5%…" aria-label="Продукт">
             <datalist id="products-datalist"></datalist>
             <input id="food-grams" type="number" min="1" max="20000" step="1" inputmode="numeric" placeholder="Граммы" aria-label="Граммы">
+            <label class="inline-check" title="Сохранить продукт в «Мои продукты» — потом можно изменить КБЖУ по этикетке"><input id="food-save-my" type="checkbox" checked> Сохранить в «Мои продукты»</label>
             <button class="btn" type="submit">Добавить</button>
           </form>
-          <p class="note" id="food-form-hint">Справочник содержит популярные продукты и типовые блюда. Для сложного блюда выберите ближайший аналог или опишите его словами в умном вводе — ИИ оценит состав и КБЖУ (оценка будет помечена).</p>
+          <p class="note" id="food-form-hint">В справочнике 122 популярных продукта и типовых блюда; «Мои продукты» важнее справочника. Отметьте «Сохранить в „Мои продукты“» или нажмите на запись в дневнике, чтобы поправить КБЖУ по этикетке — веб и бот будут считать по вашим значениям. Для сложного блюда опишите его словами в умном вводе — ИИ оценит состав (метка «ИИ ~»).</p>
         </div>
       </div>
       <div class="card">

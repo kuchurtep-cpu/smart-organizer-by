@@ -8,8 +8,20 @@
 from __future__ import annotations
 
 import re
+import sys
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
+
+# Корень проекта — чтобы импортировать общий модуль shared.products (единый справочник).
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from shared.products import (  # noqa: E402
+    load_base_products,
+    parse_food_phrase,
+    sum_food_items,
+)
 
 STORES = ["Евроопт", "Копеечка", "Доброном", "Санта", "Гиппо", "Алми", "ProStore",
           "Green", "Белмаркет", "OSTROV", "Мила", "Рублёвский", "Соседи", "Хит!"]
@@ -115,8 +127,15 @@ def _meal_type(text: str, now: datetime) -> str:
     return "Ужин"
 
 
-def parse_local(text: str, now: datetime | None = None) -> dict[str, Any]:
-    """Разбирает фразу в тот же формат, что и бэкенд /parse (type, title, amount_byn, ...)."""
+def parse_local(text: str, now: datetime | None = None,
+                user_products: list[dict[str, Any]] | None = None,
+                base_products: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Разбирает фразу в тот же формат, что и бэкенд /parse (type, title, amount_byn, ...).
+
+    Еда разбирается по единому справочнику: сначала «Мои продукты» пользователя
+    (source='my'), затем базовый справочник data/products_base.json. Без справочника
+    (или для неизвестного блюда) возвращается черновик-заготовка, который оценит ИИ.
+    """
     now = now or datetime.now()
     low = text.strip().lower()
     base: dict[str, Any] = {
@@ -158,6 +177,23 @@ def parse_local(text: str, now: datetime | None = None) -> dict[str, Any]:
         base["type"] = "food"
         base["meal_type"] = _meal_type(text, now)
         base["confidence"] = 0.5
+        catalog = list(user_products or []) + (list(base_products) if base_products is not None else load_base_products())
+        try:
+            items, unknown = parse_food_phrase(text, catalog)
+        except Exception:  # справочник недоступен — остаётся заготовка для ИИ
+            items, unknown = [], []
+        if items:
+            totals = sum_food_items(items)
+            base["title"] = ", ".join(str(i.get("name", "")) for i in items)[:160]
+            base["weight_grams"] = totals["weight_grams"]
+            base["calories"] = totals["calories"]
+            base["protein"] = totals["protein"]
+            base["fat"] = totals["fat"]
+            base["carbs"] = totals["carbs"]
+            base["vitamins"] = totals["vitamins"]
+            base["items"] = items
+            base["confidence"] = 0.7 if not unknown else 0.6
+            base["has_ai_estimate"] = False
         return base
 
     # Дело / напоминание

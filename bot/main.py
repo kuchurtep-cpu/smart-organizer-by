@@ -15,7 +15,9 @@ import html
 import logging
 import math
 import secrets
+import sys
 from datetime import datetime
+from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
@@ -27,6 +29,11 @@ from ai_bridge import parse_phrase
 from config import Config, get_config
 from reminders import ReminderScheduler
 from storage import Storage, fmt_byn, now_local_iso
+
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from shared.products import item_per100, user_products_to_catalog  # noqa: E402
 
 log = logging.getLogger("smartlife.bot")
 router = Router()
@@ -122,7 +129,11 @@ async def cmd_help(message: Message, storage: Storage, cfg: Config) -> None:
     await message.answer(
         "ℹ️ <b>Как пользоваться</b>\n\n"
         "Просто отправляйте текст — бот покажет черновик и спросит подтверждение.\n"
-        "Если задан BACKEND_URL, разбор делает ИИ; иначе — локальный парсер (проще).\n\n"
+        "Если задан BACKEND_URL, разбор делает ИИ; иначе — локальный парсер (проще).\n"
+        "КБЖУ считаются по справочнику: сначала «Мои продукты», потом базовый справочник, "
+        "и только для незнакомых блюд — оценка ИИ.\n"
+        "После оценки ИИ нажмите «💾 В мои продукты» в черновике — бот запомнит КБЖУ на 100 г "
+        "и в следующий раз возьмёт их без ИИ.\n\n"
         "<b>Команды:</b>\n"
         "/today — дела, питание и расходы за сегодня\n"
         "/tasks — все активные дела с номерами\n"
@@ -152,20 +163,81 @@ async def cmd_app(message: Message, storage: Storage, cfg: Config) -> None:
 
 # --- свободный текст: разбор -> черновик -> подтверждение ---
 
+SOURCE_TAGS = {"my": "Мой", "base": "База", "ai": "ИИ ~"}
+
+
+async def _user_catalog(storage: Storage, user_id: int) -> list[dict]:
+    """«Мои продукты» пользователя в формате каталога (source='my')."""
+    try:
+        rows = await storage.list_user_products(user_id)
+    except Exception:
+        log.exception("Не удалось прочитать «Мои продукты» user_id=%s", user_id)
+        return []
+    return user_products_to_catalog(rows)
+
+
+def _ai_food_items(draft: dict) -> list[dict]:
+    if not isinstance(draft, dict) or draft.get("type") != "food":
+        return []
+    return [it for it in (draft.get("items") or [])
+            if isinstance(it, dict) and it.get("source") == "ai" and it.get("name")]
+
+
+def _has_ai_items(draft: dict) -> bool:
+    """Есть ли в food-черновике позиции, оценённые ИИ (а не взятые из каталога)."""
+    if not isinstance(draft, dict) or draft.get("type") != "food":
+        return False
+    items = draft.get("items") or []
+    if items:
+        return bool(_ai_food_items(draft))
+    return draft.get("source") == "ai"
+
+
+def _draft_keyboard(draft: dict, token: str) -> InlineKeyboardMarkup:
+    rows = [[
+        InlineKeyboardButton(text="✅ Записать", callback_data=f"sl:ok:{token}"),
+        InlineKeyboardButton(text="❌ Отмена", callback_data=f"sl:no:{token}"),
+    ]]
+    if _ai_food_items(draft):
+        rows.insert(0, [InlineKeyboardButton(text="💾 В мои продукты", callback_data=f"sl:save:{token}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _save_ai_products(draft: dict, user_id: int, storage: Storage, now_iso: str) -> list[str]:
+    """Сохраняет позиции с оценкой ИИ в «Мои продукты» пользователя (per100 из порции)."""
+    saved: list[str] = []
+    for it in _ai_food_items(draft):
+        name = str(it.get("name") or "").strip()[:120]
+        if not name:
+            continue
+        per100 = item_per100(it)
+        try:
+            pid = await storage.save_user_product(user_id, name, per100, now_iso)
+        except Exception:
+            log.exception("Не удалось сохранить продукт «%s» user_id=%s", name, user_id)
+            continue
+        it["source"] = "my"
+        if pid:
+            it["productId"] = f"u{pid}"
+        saved.append(name)
+    if saved:
+        draft["has_ai_estimate"] = _has_ai_items(draft)
+    return saved
+
+
 @router.message(F.text & ~F.text.startswith("/"))
 async def on_text(message: Message, storage: Storage, cfg: Config) -> None:
     if not await _check_access(message, storage, cfg):
         return
     now = datetime.now(cfg.tz)
-    draft = await parse_phrase(message.text, now, cfg.backend_url, cfg.backend_token, cfg.parse_timeout)
+    user_id = message.from_user.id if message.from_user else 0
+    my_products = await _user_catalog(storage, user_id)
+    draft = await parse_phrase(message.text, now, cfg.backend_url, cfg.backend_token, cfg.parse_timeout,
+                               user_products=my_products)
     token = secrets.token_hex(6)
-    _remember_pending(token, message.from_user.id if message.from_user else 0, draft)
-    kb = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="✅ Записать", callback_data=f"sl:ok:{token}"),
-        InlineKeyboardButton(text="❌ Отмена", callback_data=f"sl:no:{token}"),
-    ]])
+    _remember_pending(token, user_id, draft)
     src = f"ИИ: {draft.get('model')}" if draft.get("source") == "ai" else "Локальный разбор"
-    await message.answer(_draft_preview(draft, now, src), reply_markup=kb)
+    await message.answer(_draft_preview(draft, now, src), reply_markup=_draft_keyboard(draft, token))
 
 
 def _positive_amount(value) -> float | None:
@@ -206,12 +278,21 @@ def _draft_preview(draft: dict, now: datetime, src: str) -> str:
     elif t == "food":
         if draft.get("meal_type"):
             lines.append(f"Приём пищи: {html.escape(str(draft['meal_type']))}")
+        ai_est = _has_ai_items(draft)
         if draft.get("calories") is not None:
             lines.append(f"≈ {draft['calories']} ккал, Б {draft.get('protein') or 0} / Ж {draft.get('fat') or 0} / У {draft.get('carbs') or 0}"
-                         + (" (оценка ИИ)" if draft.get("source") == "ai" else ""))
+                         + (" (оценка ИИ)" if ai_est else ""))
         items = draft.get("items") or []
         if items:
-            lines.append("Продукты: " + ", ".join(html.escape(f"{i.get('name', '?')} {i.get('grams', '?')} г") for i in items[:10]))
+            parts = []
+            for i in items[:10]:
+                tag = SOURCE_TAGS.get(str(i.get("source") or ""), "")
+                parts.append(html.escape(f"{i.get('name', '?')} {i.get('grams', '?')} г") + (f" [{tag}]" if tag else ""))
+            lines.append("Продукты: " + ", ".join(parts))
+        if _ai_food_items(draft):
+            lines.append("<i>Продукты с меткой «ИИ ~» оценены ИИ. Нажмите «💾 В мои продукты», чтобы запомнить их КБЖУ — в следующий раз бот возьмёт эти значения без ИИ.</i>")
+        elif draft.get("calories") is not None:
+            lines.append("<i>Значения взяты из справочника (Мой / База) — точные, без оценки ИИ.</i>")
     elif t == "task" and draft.get("reminder_time"):
         rt = str(draft["reminder_time"]).replace("T", " ")
         lines.append(f"Напоминание: {html.escape(rt)}")
@@ -228,7 +309,7 @@ async def on_confirm(callback: CallbackQuery, storage: Storage, sched: ReminderS
     except ValueError:
         await callback.answer("Не понял кнопку")
         return
-    entry = _pending.pop(token, None)
+    entry = _pending.get(token)
     if entry is None:
         await callback.answer("Черновик устарел — отправьте фразу ещё раз")
         return
@@ -236,6 +317,24 @@ async def on_confirm(callback: CallbackQuery, storage: Storage, sched: ReminderS
     if callback.from_user and callback.from_user.id != user_id:
         await callback.answer("Это чужой черновик")
         return
+    if action == "save":
+        # Черновик НЕ удаляем: после сохранения в «Мои продукты» его всё ещё можно записать или отменить.
+        now = datetime.now(cfg.tz)
+        saved = await _save_ai_products(draft, user_id, storage, now.replace(microsecond=0).isoformat())
+        if not saved:
+            await callback.answer("Нет продуктов с оценкой ИИ — сохранять нечего")
+            return
+        src = f"ИИ: {draft.get('model')}" if draft.get("source") == "ai" else "Локальный разбор"
+        text = (_draft_preview(draft, now, src)
+                + "\n\n💾 Сохранено в «Мои продукты»: " + html.escape(", ".join(saved))
+                + ". В следующий раз бот возьмёт эти значения без ИИ.")
+        try:
+            await callback.message.edit_text(text, reply_markup=_draft_keyboard(draft, token))
+        except Exception:
+            log.debug("Не удалось обновить сообщение после сохранения продукта", exc_info=True)
+        await callback.answer("Сохранено в мои продукты")
+        return
+    _pending.pop(token, None)
     if action == "no":
         await callback.message.edit_text("Отменено.")
         await callback.answer()
@@ -290,13 +389,14 @@ async def _save_draft(draft: dict, user_id: int, now: datetime, storage: Storage
         return f"🛒 В список добавлено позиций: {len(items)}"
 
     if t == "food":
+        ai_est = _has_ai_items(draft)
         await storage.add_meal(user_id, draft.get("meal_type") or "Перекус", title,
                                draft.get("weight_grams"), draft.get("calories"),
                                draft.get("protein"), draft.get("fat"), draft.get("carbs"),
-                               draft.get("source") == "ai", now_iso)
+                               ai_est, now_iso)
         kcal = draft.get("calories")
         extra = f" ≈ {kcal} ккал" if kcal else ""
-        return f"🍽 Приём пищи записан{extra}" + (" (оценка ИИ)" if draft.get("source") == "ai" else "")
+        return f"🍽 Приём пищи записан{extra}" + (" (есть оценка ИИ)" if ai_est else "")
 
     # task
     remind_at = draft.get("reminder_time")
@@ -470,8 +570,11 @@ async def cmd_ate(message: Message, storage: Storage, cfg: Config, command: Comm
         await message.answer("Формат: /ate съел 2 яйца и 200 г гречки")
         return
     now = datetime.now(cfg.tz)
-    draft = await parse_phrase(command.args.strip(), now, cfg.backend_url, cfg.backend_token, cfg.parse_timeout)
-    note = await _save_draft(draft, message.from_user.id, now, storage, None, cfg)
+    user_id = message.from_user.id
+    my_products = await _user_catalog(storage, user_id)
+    draft = await parse_phrase(command.args.strip(), now, cfg.backend_url, cfg.backend_token, cfg.parse_timeout,
+                               user_products=my_products)
+    note = await _save_draft(draft, user_id, now, storage, None, cfg)
     await message.answer(note)
 
 

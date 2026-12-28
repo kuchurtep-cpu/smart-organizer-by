@@ -258,7 +258,8 @@
       store: str(raw.store), category: str(raw.category),
       weight_grams: numOrNull(raw.weight_grams),
       calories: numOrNull(raw.calories), protein: numOrNull(raw.protein), fat: numOrNull(raw.fat), carbs: numOrNull(raw.carbs),
-      vitamins: {}, reminder_time: null, items: [], meal_type: str(raw.meal_type), confidence: numOrNull(raw.confidence)
+      vitamins: {}, reminder_time: null, items: [], meal_type: str(raw.meal_type), confidence: numOrNull(raw.confidence),
+      has_ai_estimate: raw.has_ai_estimate === true
     };
     if (out.amount_byn !== null && out.amount_byn < 0) out.amount_byn = null;
     if (out.amount_byn !== null && out.amount_byn > 1e7) out.amount_byn = null;
@@ -288,7 +289,8 @@
           kcal: Math.max(0, num(it.kcal, num(it.calories, 0))), p: Math.max(0, num(it.protein, num(it.p, 0))),
           f: Math.max(0, num(it.fat, num(it.f, 0))), c: Math.max(0, num(it.carbs, num(it.c, 0))),
           fib: Math.max(0, num(it.fib, num(it.fiber, 0))),
-          C: Math.max(0, num(it.C, 0)), D: Math.max(0, num(it.D, 0)), B12: Math.max(0, num(it.B12, 0)), Fe: Math.max(0, num(it.Fe, num(it.iron, 0)))
+          C: Math.max(0, num(it.C, 0)), D: Math.max(0, num(it.D, 0)), B12: Math.max(0, num(it.B12, 0)), Fe: Math.max(0, num(it.Fe, num(it.iron, 0))),
+          source: (it.source === 'my' || it.source === 'base' || it.source === 'ai') ? it.source : null
         };
       }).filter(function (x) { return x && x.name; });
     }

@@ -108,6 +108,82 @@ test('поиск продукта по словоформам', () => {
   assert.equal(PARSER.matchProduct('яблоко').name, 'Яблоко');
   assert.equal(PARSER.matchProduct('творог 5%').name, 'Творог 5%');
 });
+test('каталог: 122 продукта и явные сырые/сухие позиции', () => {
+  assert.equal(P.products.length, 122);
+  assert.equal(P.keys.length, 20);
+  const raw = P.products.filter(p => p.state === 'raw').map(p => p.name);
+  ['Гречка сухая крупа', 'Рис сухой', 'Куриная грудка (сырая)', 'Макароны сухие', 'Овсяные хлопья (сухие)'].forEach(n => assert.ok(raw.includes(n), 'нет сырого продукта: ' + n));
+  P.products.forEach(p => assert.ok(['ready', 'raw', 'any'].includes(p.state), p.name + ': state=' + p.state));
+});
+test('синонимы и морфология продуктов', () => {
+  assert.equal(PARSER.matchProduct('гречка').name, 'Гречка варёная');
+  assert.equal(PARSER.matchProduct('гречневая каша').name, 'Гречка варёная');
+  assert.equal(PARSER.matchProduct('гречневой каши').name, 'Гречка варёная');
+  assert.equal(PARSER.matchProduct('яйцо').name, 'Яйцо куриное');
+  assert.equal(PARSER.matchProduct('яйца').name, 'Яйцо куриное');
+  assert.equal(PARSER.matchProduct('куриная грудка').name, 'Куриная грудка (готовая)');
+  assert.equal(PARSER.matchProduct('филе куриное').name, 'Куриная грудка (готовая)');
+  assert.equal(PARSER.matchProduct('творог 5%').name, 'Творог 5%');
+});
+test('сырое и готовое: по умолчанию готовый продукт, «сухой/сырой/крупа» — сырой', () => {
+  const food = (t) => { const r = parse(t); assert.equal(r && r.type, 'food', t); return r; };
+  let r = food('Съел 200 г гречки');
+  assert.equal(r.items[0].name, 'Гречка варёная'); assert.equal(r.calories, 220); assert.equal(r.items[0].source, 'base');
+  r = food('Съел 200 г сухой гречки');
+  assert.equal(r.items[0].name, 'Гречка сухая крупа'); assert.equal(r.calories, 658);
+  assert.equal(food('Съел 200 г гречки сухой').items[0].name, 'Гречка сухая крупа');
+  assert.equal(food('Съел 200 г риса').calories, 260);
+  r = food('Съел 200 г сухого риса');
+  assert.equal(r.items[0].name, 'Рис сухой'); assert.equal(r.calories, 688);
+  assert.equal(food('Съел 200 г куриной грудки').calories, 330);
+  r = food('Съел 200 г сырой куриной грудки');
+  assert.equal(r.items[0].name, 'Куриная грудка (сырая)'); assert.equal(r.calories, 240);
+  assert.equal(food('Съел 200 г овсянки').items[0].name, 'Овсянка на воде');
+  assert.equal(food('Съел 200 г овсянки').calories, 176);
+  r = food('Съел 200 г сухой овсянки');
+  assert.equal(r.items[0].name, 'Овсяные хлопья (сухие)'); assert.equal(r.calories, 704);
+  assert.equal(food('Съел 200 г макарон').calories, 300);
+  r = food('Съел 200 г сухих макарон');
+  assert.equal(r.items[0].name, 'Макароны сухие'); assert.equal(r.calories, 688);
+  assert.equal(food('Съел 150 г гречневой каши').items[0].name, 'Гречка варёная');
+});
+test('itemPer100 и иерархия «Мои продукты -> база -> ИИ»', () => {
+  const per = PARSER.itemPer100({ grams: 250, kcal: 200, p: 10, f: 8, c: 20 });
+  assert.equal(per.kcal, 80); assert.equal(per.p, 4); assert.equal(per.f, 3.2); assert.equal(per.c, 8);
+  // без «Моих продуктов» — значения базового справочника
+  let items = PARSER.resolveFoodItems([{ name: 'Гречка', grams: 200, kcal: 999, p: 99, f: 99, c: 99 }], P.products);
+  assert.equal(items[0].source, 'base'); assert.equal(items[0].name, 'Гречка варёная'); assert.equal(items[0].kcal, 220);
+  // «Мои продукты» важнее базы (150 ккал/100 г -> 300 ккал на 200 г)
+  const my = [{ id: 'my-1', name: 'Гречка', cat: 'Мои продукты', state: 'any', piece: 0, per100: { kcal: 150, p: 5, f: 1, c: 30 }, aliases: ['гречка'], source: 'my' }];
+  const catalog = my.concat(P.products);
+  items = PARSER.resolveFoodItems([{ name: 'Гречка', grams: 200, kcal: 999 }], catalog);
+  assert.equal(items[0].source, 'my'); assert.equal(items[0].name, 'Гречка'); assert.equal(items[0].kcal, 300);
+  // неизвестное блюдо — округлённая оценка ИИ с source='ai'
+  items = PARSER.resolveFoodItems([{ name: 'Шаурма авторская', grams: 250, calories: 512, protein: 25.5, fat: 20.2, carbs: 44.4 }], catalog);
+  assert.equal(items.length, 1); assert.equal(items[0].source, 'ai'); assert.equal(items[0].kcal, 512); assert.equal(items[0].p, 25.5);
+  // смешанный набор: каталог + ИИ
+  items = PARSER.resolveFoodItems([
+    { name: 'Гречка', grams: 200, kcal: 999 },
+    { name: 'Шаурма авторская', grams: 250, calories: 512, protein: 25.5, fat: 20.2, carbs: 44.4 }
+  ], catalog);
+  assert.deepEqual(items.map(i => i.source), ['my', 'ai']);
+  assert.equal(items[0].kcal + items[1].kcal, 812);
+});
+test('локальный парсер учитывает «Мои продукты»', () => {
+  const my = [
+    { id: 'my-1', name: 'Мой протеиновый батончик', cat: 'Мои продукты', state: 'any', piece: 60, per100: { kcal: 380, p: 30, f: 12, c: 35 }, aliases: ['протеиновый батончик'], source: 'my' },
+    { id: 'my-2', name: 'Гречка', cat: 'Мои продукты', state: 'any', piece: 0, per100: { kcal: 150, p: 5, f: 1, c: 30 }, aliases: ['гречка'], source: 'my' }
+  ];
+  const catalog = my.concat(P.products);
+  let r = PARSER.parseText('Съел протеиновый батончик', NOW, { products: catalog });
+  assert.equal(r.items[0].name, 'Мой протеиновый батончик'); assert.equal(r.items[0].source, 'my');
+  assert.equal(r.items[0].grams, 60); assert.equal(r.items[0].kcal, 228);
+  r = PARSER.parseText('Съел 200 г гречки', NOW, { products: catalog });
+  assert.equal(r.items[0].name, 'Гречка'); assert.equal(r.items[0].source, 'my'); assert.equal(r.items[0].kcal, 300);
+  // без «Моих продуктов» та же фраза считается по базе
+  r = PARSER.parseText('Съел 200 г гречки', NOW);
+  assert.equal(r.items[0].name, 'Гречка варёная'); assert.equal(r.items[0].kcal, 220);
+});
 
 console.log('Локальный парсер: расходы');
 test('Купил молоко в Евроопте за 2.50', () => {

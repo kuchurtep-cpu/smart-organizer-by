@@ -14,7 +14,7 @@
   function freshState() {
     return {
       version: 1, profile: Object.assign({}, C.DEFAULT_PROFILE),
-      tasks: [], shopping: [], meals: [], expenses: [], weights: [], priceHistory: [],
+      tasks: [], shopping: [], meals: [], expenses: [], weights: [], priceHistory: [], myProducts: [],
       settings: { backendUrl: 'http://localhost:8000', aiEnabled: true, apiToken: '' }
     };
   }
@@ -27,8 +27,14 @@
       if (!s || typeof s !== 'object') return base;
       base.profile = Object.assign(base.profile, s.profile || {});
       base.settings = Object.assign(base.settings, s.settings || {});
-      ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory'].forEach(function (k) {
+      ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory', 'myProducts'].forEach(function (k) {
         if (Array.isArray(s[k])) base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; });
+      });
+      (base.myProducts || []).forEach(function (p) {
+        if (!p.id) p.id = 'my-' + uid();
+        p.source = 'my';
+        if (!p.per100 || typeof p.per100 !== 'object') p.per100 = {};
+        if (!Array.isArray(p.aliases) || !p.aliases.length) p.aliases = [PARSER.norm(p.name)];
       });
       return base;
     } catch (e) { return base; }
@@ -39,6 +45,71 @@
   }
   function todayKey() { return C.dateKey(new Date()); }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+
+  /* ================= «Мои продукты» и единый справочник ================= */
+  /* Каталог для сопоставления: сначала «Мои продукты» (source='my', строгий приоритет),
+   * затем базовый справочник (source='base'). Всегда новый массив — кэш индекса парсера
+   * сравнивает массивы по ссылке, поэтому изменения «Моих продуктов» подхватываются сразу. */
+  function allProducts() {
+    var mine = (state && state.myProducts) || [];
+    mine.forEach(function (p) { if (p) p.source = 'my'; });
+    return mine.concat(PRODUCTS);
+  }
+  function myProductFind(name) {
+    var n = PARSER.norm(name); if (!n) return null;
+    var list = (state && state.myProducts) || [];
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i]; if (!p) continue;
+      if (PARSER.norm(p.name) === n) return p;
+      var al = p.aliases || [];
+      for (var j = 0; j < al.length; j++) if (PARSER.norm(al[j]) === n) return p;
+    }
+    return null;
+  }
+  function upsertMyProduct(name, per100, extraAliases) {
+    var cleanName = cap(String(name || '').replace(/\s+/g, ' ').trim()).slice(0, 120);
+    if (!cleanName) return null;
+    if (!Array.isArray(state.myProducts)) state.myProducts = [];
+    var per = {};
+    C.SUM_KEYS.forEach(function (k) { per[k] = Math.max(0, C.round(C.num(per100 && per100[k], 0), k === 'kcal' ? 0 : 2)); });
+    var found = myProductFind(cleanName);
+    var nn = PARSER.norm(cleanName);
+    if (found) {
+      found.per100 = per; found.source = 'my';
+      if (extraAliases && extraAliases.length) {
+        found.aliases = found.aliases || [];
+        extraAliases.forEach(function (a) {
+          var na = PARSER.norm(a);
+          if (na && na !== PARSER.norm(found.name) && found.aliases.indexOf(na) === -1) found.aliases.push(na);
+        });
+      }
+      return found;
+    }
+    var aliases = [];
+    [nn].concat((extraAliases || []).map(function (a) { return PARSER.norm(a); })).forEach(function (a) {
+      if (a && aliases.indexOf(a) === -1) aliases.push(a);
+    });
+    var prod = { id: 'my-' + uid(), name: cleanName, cat: 'Мои продукты', state: 'any', per100: per, piece: 0, aliases: aliases, source: 'my' };
+    state.myProducts.push(prod);
+    return prod;
+  }
+  function sourceBadge(src) {
+    if (src === 'my') return '<span class="src-badge src-badge--my" title="Из «Моих продуктов» — ваши значения КБЖУ">Мой</span>';
+    if (src === 'ai') return '<span class="src-badge src-badge--ai" title="Оценка ИИ — ориентир, сверяйтесь с этикеткой">ИИ ~</span>';
+    return '<span class="src-badge src-badge--base" title="Базовый справочник SmartLife BY">База</span>';
+  }
+  function itemSource(it, meal) {
+    if (it && (it.source === 'my' || it.source === 'base' || it.source === 'ai')) return it.source;
+    if (it && it.productId) {
+      if (String(it.productId).indexOf('my-') === 0 || String(it.productId).charAt(0) === 'u') return 'my';
+      if (PRODUCT_BY_ID[it.productId]) return 'base';
+    }
+    if (meal && meal.estimate) return 'ai';
+    return 'base';
+  }
+  function mealHasAi(m) {
+    return ((m && m.items) || []).some(function (it) { return itemSource(it, m) === 'ai'; });
+  }
   function $(sel, root) { return (root || document).querySelector(sel); }
   function esc(s) {
     return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -358,8 +429,8 @@
 
   /* ================= Питание ================= */
   function scaleProduct(p, grams) {
-    var it = { productId: p.id, name: p.name, grams: grams };
-    C.SUM_KEYS.forEach(function (k) { it[k] = C.round((p.per100[k] || 0) * grams / 100, k === 'kcal' ? 0 : 2); });
+    var it = { productId: p.id, name: p.name, grams: grams, source: p.source === 'my' ? 'my' : 'base' };
+    C.SUM_KEYS.forEach(function (k) { it[k] = C.round(((p.per100 && p.per100[k]) || 0) * grams / 100, k === 'kcal' ? 0 : 2); });
     return it;
   }
   function renderFood() {
@@ -380,11 +451,16 @@
             var items = m.items || [];
             var kcal = items.reduce(function (a, it) { return a + (it.kcal || 0); }, 0);
             var p = items.reduce(function (a, it) { return a + (it.p || 0); }, 0), f = items.reduce(function (a, it) { return a + (it.f || 0); }, 0), c = items.reduce(function (a, it) { return a + (it.c || 0); }, 0);
-            html += '<div class="row"><div class="row-main">';
-            html += '<div class="row-title">' + esc(m.title || items.map(function (i) { return i.name; }).join(', ')) + (m.estimate ? '<span class="estimate-tag" title="Значения получены от ИИ и являются оценкой">оценка ИИ</span>' : '') + '</div>';
-            html += '<div class="row-sub">' + esc(C.timeHM(m.at)) + (items.length > 1 || (items[0] && items[0].name !== m.title) ? ' · ' + items.map(function (i) { return esc(i.name) + ' ' + C.fmtNum(i.grams, 0) + ' г'; }).join(', ') : ' · ' + C.fmtNum(items[0] ? items[0].grams : 0, 0) + ' г') + '</div>';
+            var singleSame = items.length === 1 && items[0].name === m.title;
+            var sub = esc(C.timeHM(m.at));
+            if (singleSame) sub += ' · ' + C.fmtNum(items[0].grams, 0) + ' г ' + sourceBadge(itemSource(items[0], m));
+            else if (items.length) sub += ' · ' + items.map(function (i) { return esc(i.name) + ' ' + C.fmtNum(i.grams, 0) + ' г ' + sourceBadge(itemSource(i, m)); }).join(', ');
+            else sub += ' · ' + C.fmtNum(0, 0) + ' г';
+            html += '<div class="row row--clickable"><div class="row-main row-main--click" data-action="edit-meal" data-id="' + esc(m.id) + '" title="Нажмите, чтобы изменить КБЖУ (например, по этикетке)">';
+            html += '<div class="row-title">' + esc(m.title || items.map(function (i) { return i.name; }).join(', ')) + (mealHasAi(m) ? '<span class="estimate-tag" title="Часть значений получена от ИИ и является оценкой">оценка ИИ</span>' : '') + '</div>';
+            html += '<div class="row-sub">' + sub + '</div>';
             html += '<div class="kbju-chips"><span class="kbju-chip">' + Math.round(kcal) + ' ккал</span><span class="kbju-chip kbju-chip--p">Б ' + C.fmtNum(p, 1) + '</span><span class="kbju-chip kbju-chip--f">Ж ' + C.fmtNum(f, 1) + '</span><span class="kbju-chip kbju-chip--c">У ' + C.fmtNum(c, 1) + '</span></div>';
-            html += '</div><button class="x-btn" type="button" data-action="del-meal" data-id="' + esc(m.id) + '" title="Удалить запись" aria-label="Удалить запись">✕</button></div>';
+            html += '</div><button class="x-btn edit-btn" type="button" data-action="edit-meal" data-id="' + esc(m.id) + '" title="Изменить КБЖУ" aria-label="Изменить КБЖУ">✎</button><button class="x-btn" type="button" data-action="del-meal" data-id="' + esc(m.id) + '" title="Удалить запись" aria-label="Удалить запись">✕</button></div>';
           });
           html += '</div></div>';
         });
@@ -411,20 +487,107 @@
   }
   function addFoodFromForm(e) {
     e.preventDefault();
-    var nameEl = $('#food-product'), gramsEl = $('#food-grams'), mealEl = $('#food-meal');
-    var name = nameEl.value.trim(), grams = parseFloat(String(gramsEl.value).replace(',', '.'));
-    if (!name) { nameEl.focus(); return; }
-    var p = PRODUCT_BY_NAME[name.toLowerCase()] || PARSER.matchProduct(name, PRODUCTS);
+    var nameEl = $('#food-product'), gramsEl = $('#food-grams'), mealEl = $('#food-meal'), saveEl = $('#food-save-my');
+    var typed = nameEl.value.trim(), grams = parseFloat(String(gramsEl.value).replace(',', '.'));
+    if (!typed) { nameEl.focus(); return; }
+    // Порядок поиска: «Мои продукты» (строгий приоритет) -> базовый справочник.
+    var p = PARSER.matchProduct(typed, allProducts()) || PRODUCT_BY_NAME[typed.toLowerCase()];
     if (!p) { toast('Продукт не найден в справочнике. Начните вводить название и выберите из подсказок.', 'warn', 5000); nameEl.focus(); return; }
     if (!(grams > 0) || grams > 20000) { toast('Укажите вес в граммах (1–20000)', 'warn'); gramsEl.focus(); return; }
+    var saveMy = !saveEl || saveEl.checked;
+    var prod = p, savedMy = false;
+    if (saveMy) {
+      var sp = upsertMyProduct(p.name, p.per100, [typed]);
+      if (sp) { prod = sp; savedMy = true; }
+    }
     var at = ui.foodDate === todayKey() ? new Date().toISOString() : new Date(ui.foodDate + 'T12:00:00').toISOString();
-    var item = scaleProduct(p, grams);
-    state.meals.push({ id: uid(), mealType: mealEl.value, at: at, title: p.name, items: [item], estimate: false, source: 'manual' });
+    var item = scaleProduct(prod, grams);
+    state.meals.push({ id: uid(), mealType: mealEl.value, at: at, title: prod.name, items: [item], estimate: false, source: 'manual' });
     nameEl.value = ''; gramsEl.value = '';
-    save(); renderAll(); toast('Добавлено: ' + p.name + ' ' + grams + ' г · ' + Math.round(item.kcal) + ' ккал', 'ok');
+    save(); renderAll();
+    toast('Добавлено: ' + prod.name + ' ' + grams + ' г · ' + Math.round(item.kcal) + ' ккал' + (savedMy ? ' · сохранено в «Мои продукты»' : ''), 'ok');
     nameEl.focus();
   }
   function delMeal(id) { state.meals = state.meals.filter(function (m) { return m.id !== id; }); save(); renderAll(); toast('Запись удалена'); }
+
+  /* Редактирование записи дневника: КБЖУ за порцию (например, с этикетки).
+   * Изменённые значения пересчитываются на 100 г и сохраняются в «Мои продукты»,
+   * чтобы в следующий раз продукт считался по вашим цифрам (приоритет «Мой»). */
+  function openMealEdit(id) {
+    var m = state.meals.filter(function (x) { return x.id === id; })[0]; if (!m) return;
+    var items = m.items || [];
+    if (!items.length) { toast('В записи нет продуктов для редактирования', 'warn'); return; }
+    modalState = { type: 'meal-edit', id: id };
+    var h = '<h3 id="modal-title">Изменить КБЖУ</h3>' +
+      '<p class="muted">' + esc(m.title || '') + ' · ' + esc(C.timeHM(m.at)) + ' · ' + esc(m.mealType || '') + '</p>' +
+      '<p class="note" style="margin-top:8px">Впишите значения за порцию (например, с этикетки) или измените вес. После сохранения КБЖУ на 100 г попадут в «Мои продукты» и будут использоваться в следующий раз.</p>' +
+      '<div id="meal-edit-list">';
+    items.forEach(function (it, idx) {
+      h += '<div class="meal-edit-item" data-idx="' + idx + '">' +
+        '<div class="meal-edit-head"><b>' + esc(it.name) + '</b>' + sourceBadge(itemSource(it, m)) + '</div>' +
+        '<div class="form-grid meal-edit-grid">' +
+        '<label>Вес, г<input type="number" min="1" max="20000" step="1" inputmode="numeric" data-me="grams" value="' + esc(C.round(C.num(it.grams, 100), 0)) + '"></label>' +
+        '<label>Ккал<input type="number" min="0" step="1" inputmode="decimal" data-me="kcal" value="' + esc(C.round(C.num(it.kcal, 0), 0)) + '"></label>' +
+        '<label>Белки, г<input type="number" min="0" step="0.1" inputmode="decimal" data-me="p" value="' + esc(C.round(C.num(it.p, 0), 1)) + '"></label>' +
+        '<label>Жиры, г<input type="number" min="0" step="0.1" inputmode="decimal" data-me="f" value="' + esc(C.round(C.num(it.f, 0), 1)) + '"></label>' +
+        '<label>Углеводы, г<input type="number" min="0" step="0.1" inputmode="decimal" data-me="c" value="' + esc(C.round(C.num(it.c, 0), 1)) + '"></label>' +
+        '</div></div>';
+    });
+    h += '</div><div class="modal-actions"><button class="btn" type="button" data-action="modal-close">Отмена</button><button class="primary-btn" type="button" data-action="meal-edit-save">Сохранить</button></div>';
+    var card = $('#modal-card'); card.innerHTML = h;
+    $('#modal').hidden = false;
+    var first = card.querySelector('[data-me="kcal"]'); if (first) { first.focus(); first.select(); }
+  }
+  function confirmMealEdit() {
+    if (!modalState || modalState.type !== 'meal-edit') return;
+    var m = state.meals.filter(function (x) { return x.id === modalState.id; })[0];
+    if (!m) { closeModal(); return; }
+    var list = $('#meal-edit-list');
+    var rows = list ? list.querySelectorAll('.meal-edit-item') : [];
+    var savedNames = [];
+    Array.prototype.forEach.call(rows, function (box) {
+      var idx = Number(box.getAttribute('data-idx'));
+      var it = (m.items || [])[idx]; if (!it) return;
+      var read = function (f) {
+        var el = box.querySelector('[data-me="' + f + '"]');
+        if (!el) return NaN;
+        var s = String(el.value).trim().replace(',', '.');
+        return s === '' ? NaN : parseFloat(s);
+      };
+      var oldGrams = C.num(it.grams, 100) || 100;
+      var before = PARSER.itemPer100(it);
+      var grams = read('grams');
+      if (!(grams > 0) || grams > 20000) grams = oldGrams;
+      grams = C.round(grams, 0);
+      var kcal = read('kcal'), p = read('p'), f = read('f'), c = read('c');
+      it.grams = grams;
+      it.kcal = C.round(isFinite(kcal) && kcal >= 0 ? kcal : C.num(it.kcal, 0), 0);
+      it.p = C.round(isFinite(p) && p >= 0 ? p : C.num(it.p, 0), 1);
+      it.f = C.round(isFinite(f) && f >= 0 ? f : C.num(it.f, 0), 1);
+      it.c = C.round(isFinite(c) && c >= 0 ? c : C.num(it.c, 0), 1);
+      if (grams !== oldGrams) {
+        var ratio = grams / oldGrams;
+        C.SUM_KEYS.forEach(function (k) {
+          if (['kcal', 'p', 'f', 'c'].indexOf(k) === -1) it[k] = C.round(C.num(it[k], 0) * ratio, 2);
+        });
+      }
+      var after = PARSER.itemPer100(it);
+      var differs = C.SUM_KEYS.some(function (k) { return Math.abs(C.num(before[k], 0) - C.num(after[k], 0)) > 0.005; });
+      if (differs) {
+        var prod = upsertMyProduct(it.name, after);
+        it.source = 'my';
+        if (prod) it.productId = prod.id;
+        savedNames.push(it.name);
+      } else if (!it.source) {
+        it.source = itemSource(it, m);
+      }
+    });
+    if ((m.items || []).length === 1 && m.items[0]) m.title = m.items[0].name || m.title;
+    m.estimate = mealHasAi(m);
+    closeModal(); save(); renderAll();
+    if (savedNames.length) toast('Сохранено · обновлено в «Моих продуктах»: ' + savedNames.join(', '), 'ok', 5000);
+    else toast('Изменения сохранены', 'ok');
+  }
 
   /* ================= Финансы ================= */
   function renderFinance() {
@@ -571,11 +734,12 @@
     var base = freshState();
     base.profile = Object.assign(base.profile, s.profile || {});
     base.settings = Object.assign(base.settings, s.settings || {});
-    ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory'].forEach(function (k) {
+    ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory', 'myProducts'].forEach(function (k) {
       if (Array.isArray(s[k])) {
         base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; }).map(function (x) { return x.id ? x : Object.assign({ id: uid() }, x); });
       }
     });
+    (base.myProducts || []).forEach(function (p) { p.source = 'my'; if (!p.per100 || typeof p.per100 !== 'object') p.per100 = {}; if (!Array.isArray(p.aliases)) p.aliases = [PARSER.norm(p.name)]; });
     return base;
   }
   function importData(file) {
@@ -587,7 +751,7 @@
         state = sanitizeLoaded(s);
         pending = null;
         save(); fillSettingsForm(); renderPreview(); renderAll(); refreshAiStatus();
-        toast('Импорт готов: дел ' + state.tasks.length + ', покупок ' + state.shopping.length + ', питания ' + state.meals.length + ', расходов ' + state.expenses.length, 'ok', 6000);
+        toast('Импорт готов: дел ' + state.tasks.length + ', покупок ' + state.shopping.length + ', питания ' + state.meals.length + ', расходов ' + state.expenses.length + ', моих продуктов ' + (state.myProducts || []).length, 'ok', 6000);
       } catch (e) {
         toast('Не удалось прочитать файл: это не экспорт SmartLife BY', 'err', 5500);
       } finally {
@@ -713,10 +877,36 @@
     var its = (d.items || []).filter(function (i) { return i && i.name && i.grams > 0; });
     if (!its.length && (d.calories > 0 || d.protein > 0 || d.fat > 0 || d.carbs > 0)) {
       var g = d.weight_grams > 0 ? d.weight_grams : 100, v = d.vitamins || {};
-      its = [{ productId: null, name: d.title || 'Приём пищи', grams: g, kcal: d.calories || 0, p: d.protein || 0, f: d.fat || 0, c: d.carbs || 0, fib: 0, C: v.C || 0, D: v.D || 0, B12: v.B12 || 0, Fe: v.Fe || v.iron || 0 }];
+      its = [{ productId: null, name: d.title || 'Приём пищи', grams: g, kcal: d.calories || 0, p: d.protein || 0, f: d.fat || 0, c: d.carbs || 0, fib: 0, C: v.C || 0, D: v.D || 0, B12: v.B12 || 0, Fe: v.Fe || v.iron || 0, source: 'ai' }];
     }
     d.items = its;
     if (!d.title && its.length) d.title = its.map(function (i) { return i.name; }).join(', ');
+    return d;
+  }
+  function sumFoodItems(items) {
+    var tot = { weight_grams: 0, calories: 0, protein: 0, fat: 0, carbs: 0, vitamins: { C: 0, D: 0, B12: 0, iron: 0 } };
+    (items || []).forEach(function (it) {
+      tot.weight_grams += C.num(it.grams, 0); tot.calories += C.num(it.kcal, 0);
+      tot.protein += C.num(it.p, 0); tot.fat += C.num(it.f, 0); tot.carbs += C.num(it.c, 0);
+      tot.vitamins.C += C.num(it.C, 0); tot.vitamins.D += C.num(it.D, 0); tot.vitamins.B12 += C.num(it.B12, 0); tot.vitamins.iron += C.num(it.Fe, 0);
+    });
+    tot.weight_grams = Math.round(tot.weight_grams); tot.calories = Math.round(tot.calories);
+    tot.protein = C.round(tot.protein, 1); tot.fat = C.round(tot.fat, 1); tot.carbs = C.round(tot.carbs, 1);
+    tot.vitamins = { C: C.round(tot.vitamins.C, 1), D: C.round(tot.vitamins.D, 2), B12: C.round(tot.vitamins.B12, 2), iron: C.round(tot.vitamins.iron, 1) };
+    return tot;
+  }
+  /* Иерархия для food-черновика: «Мои продукты» -> базовый справочник -> оценка ИИ.
+   * Позиции, найденные в каталоге, получают точные КБЖУ справочника; оценка ИИ остаётся
+   * только для сложных/отсутствующих блюд (source='ai'). Итоги пересчитываются из items. */
+  function resolvePreviewFood(d) {
+    if (!d || d.type !== 'food') return d;
+    var items = PARSER.resolveFoodItems(d.items || [], allProducts());
+    d.items = items;
+    var tot = sumFoodItems(items);
+    d.weight_grams = tot.weight_grams; d.calories = tot.calories; d.protein = tot.protein;
+    d.fat = tot.fat; d.carbs = tot.carbs; d.vitamins = tot.vitamins;
+    d.has_ai_estimate = items.some(function (i) { return i.source === 'ai'; });
+    if (!d.title && items.length) d.title = items.map(function (i) { return i.name; }).join(', ');
     return d;
   }
 
@@ -762,19 +952,23 @@
       var mt = d.meal_type && C.MEAL_TYPES.indexOf(d.meal_type) !== -1 ? d.meal_type : '';
       h += '<div class="inline-form" style="margin-top:0;align-items:center"><span class="muted">Приём пищи:</span><select data-pfield="meal_type" aria-label="Приём пищи"><option value=""' + (!mt ? ' selected' : '') + '>определить по времени</option>' + C.MEAL_TYPES.map(function (x) { return '<option' + (x === mt ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select></div>';
       if (items.length) {
+        var aiCount = 0;
         h += '<div class="preview-items">';
         items.forEach(function (it, idx) {
-          h += '<div class="preview-item"><div><b>' + esc(it.name) + '</b><small>' + esc(C.fmtNum(it.grams, 0)) + ' г · ' + Math.round(it.kcal || 0) + ' ккал · Б ' + C.fmtNum(it.p || 0, 1) + ' · Ж ' + C.fmtNum(it.f || 0, 1) + ' · У ' + C.fmtNum(it.c || 0, 1) + '</small></div>';
+          var isrc = it.source || (src === 'ai' ? 'ai' : 'base');
+          if (isrc === 'ai') aiCount++;
+          h += '<div class="preview-item"><div><b>' + esc(it.name) + '</b>' + sourceBadge(isrc) + '<small>' + esc(C.fmtNum(it.grams, 0)) + ' г · ' + Math.round(it.kcal || 0) + ' ккал · Б ' + C.fmtNum(it.p || 0, 1) + ' · Ж ' + C.fmtNum(it.f || 0, 1) + ' · У ' + C.fmtNum(it.c || 0, 1) + '</small></div>';
           h += '<button class="x-btn" type="button" data-action="preview-del-item" data-idx="' + idx + '" title="Убрать продукт" aria-label="Убрать продукт">✕</button></div>';
         });
         h += '</div>';
         h += '<div class="preview-rows"><div><span>Итого за приём</span><span><b>' + Math.round(tot.kcal) + ' ккал</b> · Б ' + C.fmtNum(tot.p, 1) + ' · Ж ' + C.fmtNum(tot.f, 1) + ' · У ' + C.fmtNum(tot.c, 1) + ' г</span></div></div>';
+        if (aiCount) h += '<div class="preview-warn">КБЖУ продуктов с меткой «ИИ ~» (' + aiCount + ' шт.) — оценка ИИ по типовым данным, это ориентир, а не точные значения с этикетки. Продукты «Мой» и «База» посчитаны точно по справочнику. После записи запись можно поправить: нажмите на неё в дневнике — значения на 100 г сохранятся в «Мои продукты».</div>';
+        else h += '<div class="preview-ok">Все продукты найдены в справочнике («Мой» / «База») — КБЖУ точные, оценка ИИ не использовалась.</div>';
       } else { canConfirm = false; h += '<div class="preview-warn">Продукты не распознаны — назовите продукт и вес: «Съел 200 г гречки», «Выпил стакан кефира».</div>'; }
       if (d._unknown && d._unknown.length) {
         var unk = d._unknown.map(function (u) { return typeof u === 'string' ? u : (u && (u.name || u.title)) || String(u); });
         h += '<div class="preview-warn">Не найдено в справочнике: ' + esc(unk.join(', ')) + '. Эти продукты не учтены — добавьте их вручную или опишите иначе.</div>';
       }
-      if (src === 'ai' && items.length) h += '<div class="preview-warn">КБЖУ и витамины оценены ИИ по типовым данным — это ориентир, а не точные значения с этикетки. После записи приём будет помечен как «оценка ИИ».</div>';
       if (d.confidence != null && d.confidence < 0.55) h += '<div class="preview-warn">ИИ не уверен в разборе (уверенность ' + Math.round(d.confidence * 100) + '%) — проверьте состав и при необходимости отмените.</div>';
     } else {
       canConfirm = false; h += '<div class="preview-warn">Неизвестный тип записи.</div>';
@@ -829,7 +1023,8 @@
     var done = function () { smartBusy = false; setSmartBusy(false); };
     var runLocal = function (note) {
       var res = null;
-      try { res = PARSER.parseText(text, now); } catch (err) { res = null; }
+      try { res = PARSER.parseText(text, now, { products: allProducts() }); } catch (err) { res = null; }
+      if (res && res.type === 'food') { try { res = resolvePreviewFood(res); } catch (err) { /* оставляем как есть */ } }
       if (!res) {
         pending = null; renderPreview();
         hint.classList.add('is-error');
@@ -847,7 +1042,12 @@
     callBackend(text, now).then(function (resp) {
       if (resp && resp.status === 200 && resp.body && resp.body.ok && resp.body.data) {
         var data = null;
-        try { data = normalizeAiFood(C.normalizeParsed(resp.body.data, now)); } catch (err) { data = null; }
+        try {
+          data = normalizeAiFood(C.normalizeParsed(resp.body.data, now));
+          // Даже если ИИ вернул свои цифры для известного продукта, каталог важнее:
+          // «Мои продукты» -> базовый справочник -> оценка ИИ только для остального.
+          if (data && data.type === 'food') data = resolvePreviewFood(data);
+        } catch (err) { data = null; }
         if (data) {
           pending = { data: data, source: 'ai', model: resp.body.model || '', rawText: text };
           inp.value = '';
@@ -919,16 +1119,23 @@
     if (d.type === 'food') {
       var rawItems = (d.items || []).filter(function (x) { return x && (x.name || x.title) && Number(x.grams) > 0; });
       if (!rawItems.length) return { ok: false, error: 'Не удалось определить продукты — назовите продукт и вес, например «Съел 200 г гречки»' };
-      var fitems = rawItems.map(function (it) {
-        var o = { productId: it.productId || null, name: String(it.name || it.title).trim().slice(0, 120), grams: C.round(Number(it.grams) || 0, 0) };
+      // Единая иерархия и в момент записи: каталог («Мои продукты» -> база) важнее ответа ИИ.
+      var resolved = PARSER.resolveFoodItems(rawItems, allProducts());
+      if (!resolved.length) return { ok: false, error: 'Не удалось определить продукты — назовите продукт и вес, например «Съел 200 г гречки»' };
+      var fitems = resolved.map(function (it) {
+        var o = {
+          productId: it.productId || null, name: String(it.name || it.title || '').trim().slice(0, 120),
+          grams: C.round(C.num(it.grams, 0), 0), source: it.source || (tag === 'ai' ? 'ai' : 'base')
+        };
         C.SUM_KEYS.forEach(function (k) { o[k] = Math.max(0, C.round(C.num(it[k], 0), k === 'kcal' ? 0 : 2)); });
         return o;
       });
+      var hasAi = fitems.some(function (i) { return i.source === 'ai'; });
       var mealType = C.MEAL_TYPES.indexOf(d.meal_type) !== -1 ? d.meal_type : guessMealType(now);
       var ftitle = String(d.title || '').trim().slice(0, 160) || fitems.map(function (i) { return i.name; }).join(', ');
-      state.meals.push({ id: uid(), mealType: mealType, at: nowIso, title: ftitle, items: fitems, estimate: tag === 'ai', source: tag });
+      state.meals.push({ id: uid(), mealType: mealType, at: nowIso, title: ftitle, items: fitems, estimate: hasAi, source: tag });
       var kcal = fitems.reduce(function (a, i) { return a + (i.kcal || 0); }, 0);
-      return { ok: true, tab: 'food', message: 'В дневник (' + mealType + '): ' + ftitle + ' · ' + Math.round(kcal) + ' ккал' + (tag === 'ai' ? ' · оценка ИИ' : '') };
+      return { ok: true, tab: 'food', message: 'В дневник (' + mealType + '): ' + ftitle + ' · ' + Math.round(kcal) + ' ккал' + (hasAi ? ' · есть оценка ИИ' : '') };
     }
     return { ok: false, error: 'Неизвестный тип записи' };
   }
@@ -966,7 +1173,7 @@
     el.textContent = 'в браузере: дел ' + state.tasks.length + ' · покупок ' + state.shopping.length + ' · приёмов пищи ' + state.meals.length + ' · расходов ' + state.expenses.length;
   }
   function renderAll() {
-    renderDashboard(); renderToday(); renderShopping(); renderFood(); renderFinance(); updateStorageInfo();
+    renderDashboard(); renderToday(); renderShopping(); renderFood(); renderFinance(); renderProductDatalist(); updateStorageInfo();
   }
   function buildStaticOptions() {
     var act = $('#pf-activity'); if (act) act.innerHTML = C.ACTIVITY.map(function (a) { return '<option value="' + a.value + '">' + esc(a.label) + '</option>'; }).join('');
@@ -974,7 +1181,16 @@
     var cat = $('#exp-category'); if (cat) cat.innerHTML = C.EXPENSE_CATEGORIES.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('');
     var sh = $('#shop-store'); if (sh) sh.innerHTML = storeOptions('', true);
     var es = $('#exp-store'); if (es) es.innerHTML = storeOptions('Другой', false);
-    var dl = $('#products-datalist'); if (dl) dl.innerHTML = PRODUCTS.map(function (p) { return '<option value="' + esc(p.name) + '"></option>'; }).join('');
+    renderProductDatalist();
+  }
+  function renderProductDatalist() {
+    var dl = $('#products-datalist'); if (!dl) return;
+    var seen = {};
+    dl.innerHTML = allProducts().map(function (p) {
+      var k = PARSER.norm(p.name); if (!k || seen[k]) return '';
+      seen[k] = true;
+      return '<option value="' + esc(p.name) + '"></option>';
+    }).join('');
   }
 
   function updateNotifyBtn() {
@@ -1185,9 +1401,11 @@
       else if (a === 'buy-shop') openPurchase(id);
       else if (a === 'del-shop') delShopping(id);
       else if (a === 'del-meal') delMeal(id);
+      else if (a === 'edit-meal') openMealEdit(id);
       else if (a === 'del-expense') delExpense(id);
       else if (a === 'modal-close') closeModal();
       else if (a === 'modal-confirm') confirmPurchase();
+      else if (a === 'meal-edit-save') confirmMealEdit();
       else if (a === 'goto') { switchTab(el.getAttribute('data-tab')); scrollToTabs(); }
       else if (a === 'preview-confirm') confirmPreview();
       else if (a === 'preview-cancel') cancelPreview();
@@ -1214,6 +1432,7 @@
     var rs = $('#btn-reset'); if (rs) rs.addEventListener('click', resetAll);
     var modal = $('#modal'); if (modal) modal.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && e.target && e.target.id === 'm-price') { e.preventDefault(); confirmPurchase(); }
+      else if (e.key === 'Enter' && modalState && modalState.type === 'meal-edit') { e.preventDefault(); confirmMealEdit(); }
       else if (e.key === 'Escape') closeModal();
     });
     document.addEventListener('keydown', function (e) {

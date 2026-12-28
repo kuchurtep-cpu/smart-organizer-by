@@ -5,7 +5,7 @@
   else root.SLA_PARSER = factory(root.SLA_CORE, root.SLA_PRODUCTS);
 })(typeof self !== 'undefined' ? self : this, function (CORE, PRODUCTS) {
   'use strict';
-  var ENDINGS = ['иями', 'ями', 'ами', 'ого', 'его', 'ому', 'ему', 'ыми', 'ими', 'ою', 'ею', 'ую', 'юю', 'ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ой', 'ей', 'ий', 'ый', 'ов', 'ев', 'ам', 'ям', 'ах', 'ях', 'ом', 'ем', 'а', 'я', 'о', 'е', 'у', 'ю', 'ы', 'и', 'ь'];
+  var ENDINGS = ['иями', 'ями', 'ами', 'ого', 'его', 'ому', 'ему', 'ыми', 'ими', 'ых', 'их', 'ым', 'им', 'ою', 'ею', 'ую', 'юю', 'ая', 'яя', 'ое', 'ее', 'ые', 'ие', 'ой', 'ей', 'ий', 'ый', 'ов', 'ев', 'ам', 'ям', 'ах', 'ях', 'ом', 'ем', 'а', 'я', 'о', 'е', 'у', 'ю', 'ы', 'и', 'ь'];
   function norm(s) { return String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[«»"„“”]/g, ' ').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim(); }
   function capitalize(s) { s = String(s || '').trim(); return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
   function stem(w) {
@@ -19,14 +19,21 @@
   function tokens(s) { return norm(s).split(/[^a-zа-я0-9%,.]+/).filter(Boolean); }
   var NUMWORDS = { 'один': 1, 'одна': 1, 'одно': 1, 'два': 2, 'две': 2, 'три': 3, 'четыре': 4, 'пять': 5, 'шесть': 6, 'семь': 7, 'восемь': 8, 'девять': 9, 'десять': 10, 'полтора': 1.5 };
 
-  /* Индекс продуктов: алиасы -> основы слов. Строится один раз. */
+  /* Явное указание сухого/сырого продукта. Обычный «сыр»/«сыром» сюда не попадает. */
+  function hasRawMarker(text) {
+    return /(?:^|\s)(?:сух[а-я]*|сыр(?:ой|ая|ое|ые|ым|ую|ого|ом|ых)|круп[аыуе]?|суш[её]н[а-я]*)(?=\s|$)/.test(norm(text));
+  }
+
+  /* Индекс продуктов: алиасы -> основы слов. Строится один раз для массива products.
+   * Приоритет строгий: продукты с source==='my' («Мои продукты») важнее базового справочника. */
   var indexCache = null, indexFor = null;
   function buildIndex(products) {
     var idx = [];
     products.forEach(function (p) {
-      p.aliases.forEach(function (a) {
+      var isMy = p.source === 'my';
+      (p.aliases || [p.name]).forEach(function (a) {
         var st = tokens(a).map(stem);
-        if (st.length) idx.push({ p: p, stems: st, len: a.length });
+        if (st.length) idx.push({ p: p, stems: st, len: a.length, my: isMy });
       });
     });
     return idx;
@@ -36,15 +43,32 @@
     if (indexFor !== products) { indexCache = buildIndex(products); indexFor = products; }
     var t = tokens(text).map(stem);
     if (!t.length) return null;
+    var rawMark = hasRawMarker(text);
+    var tSet = {};
+    for (var q = 0; q < t.length; q++) tSet[t[q]] = true;
     var best = null, bestScore = -1, bestLen = 0;
     for (var i = 0; i < indexCache.length; i++) {
       var a = indexCache[i];
+      // Сухие/сырые продукты — только при явном указании «сухой», «сырой», «крупа»;
+      // по умолчанию берётся готовый (варёный/жареный/запечённый) вариант.
+      if (a.p.state === 'raw' && !rawMark) continue;
       if (a.stems.length > t.length) continue;
+      var baseScore = (a.my ? 1000000000 : 0) + a.stems.length * 100 + a.len;
+      var score = -1;
+      // 1) точное вхождение подряд (слова в том же порядке) — небольшой бонус
       for (var j = 0; j + a.stems.length <= t.length; j++) {
         var ok = true;
         for (var k = 0; k < a.stems.length; k++) if (t[j + k] !== a.stems[k]) { ok = false; break; }
-        if (ok) { var score = a.stems.length * 100 + a.len; if (score > bestScore) { bestScore = score; best = a.p; bestLen = a.stems.length; } }
+        if (ok) { score = baseScore + 50; break; }
       }
+      // 2) составное название (2+ слов) — все основы алиаса есть в запросе в любом порядке:
+      //    «сухих макарон» = «макароны сухие», «гречки сухой» = «сухая гречка».
+      if (score < 0 && a.stems.length >= 2) {
+        var all = true;
+        for (var s = 0; s < a.stems.length; s++) if (!tSet[a.stems[s]]) { all = false; break; }
+        if (all) score = baseScore;
+      }
+      if (score > bestScore) { bestScore = score; best = a.p; bestLen = a.stems.length; }
     }
     return best ? { p: best, aliasTokens: bestLen, score: bestScore } : null;
   }
@@ -185,7 +209,9 @@
     // возвращает { grams, cleaned } или null
     var s = wordsToDigits(norm(seg));
     var cleaned = s, grams = null;
-    var m = s.match(/(\d+(?:[.,]\d+)?)\s*(?:г|гр|грамм(?:ов|а)?)(?![а-яa-z])/);
+    var m = s.match(/(\d+(?:[.,]\d+)?)\s*(?:кг|килограмм(?:ов|а)?)(?![а-яa-z])/);
+    if (m) { grams = parseFloat(m[1].replace(',', '.')) * 1000; cleaned = s.replace(m[0], ' '); }
+    if (grams === null) m = s.match(/(\d+(?:[.,]\d+)?)\s*(?:г|гр|грамм(?:ов|а)?)(?![а-яa-z])/);
     if (m) { grams = parseFloat(m[1].replace(',', '.')); cleaned = s.replace(m[0], ' '); }
     if (grams === null) {
       m = s.match(/(\d+(?:[.,]\d+)?)\s*(мл|ml|л|литр(?:ов|а)?)(?![а-яa-z])/);
@@ -212,9 +238,47 @@
     return { grams: Math.round(grams), cleaned: cleaned.replace(/\s+/g, ' ').trim() };
   }
   function makeFoodItem(p, grams) {
-    var it = { productId: p.id, name: p.name, grams: grams };
-    CORE.SUM_KEYS.forEach(function (k) { it[k] = CORE.round((p.per100[k] || 0) * grams / 100, k === 'kcal' ? 0 : 2); });
+    var it = { productId: p.id, name: p.name, grams: grams, source: p.source === 'my' ? 'my' : 'base' };
+    CORE.SUM_KEYS.forEach(function (k) { it[k] = CORE.round(((p.per100 && p.per100[k]) || 0) * grams / 100, k === 'kcal' ? 0 : 2); });
     return it;
+  }
+  function itemPer100(it) {
+    var g = CORE.num(it && it.grams, 0); if (!(g > 0)) g = 100;
+    var per100 = {};
+    CORE.SUM_KEYS.forEach(function (k) { per100[k] = CORE.round(CORE.num(it && it[k], 0) * 100 / g, k === 'kcal' ? 0 : 2); });
+    return per100;
+  }
+  function nonNeg(v, d) { return Math.max(0, CORE.round(CORE.num(v, 0), d)); }
+  /* Применяет иерархию «Мои продукты -> Базовый справочник -> ИИ» к позициям еды
+   * (например, после ответа ИИ или при сохранении). Для найденных в каталоге позиций
+   * КБЖУ берутся из каталога; для остальных — округлённая оценка ИИ с source='ai'. */
+  function resolveFoodItems(items, products) {
+    if (!products) products = PRODUCTS.products;
+    var out = [];
+    (items || []).forEach(function (it) {
+      if (!it || typeof it !== 'object') return;
+      var name = String(it.name || it.title || '').trim().slice(0, 120);
+      if (!name) return;
+      var grams = Math.round(CORE.num(it.grams, 100));
+      if (!(grams > 0)) grams = 100;
+      var p = matchProduct(name, products);
+      if (p) { out.push(makeFoodItem(p, grams)); return; }
+      var v = it.vitamins && typeof it.vitamins === 'object' ? it.vitamins : {};
+      var pick = function (a, b, c) { return a !== undefined && a !== null ? a : (b !== undefined && b !== null ? b : c); };
+      out.push({
+        productId: null, name: name, grams: grams, source: 'ai',
+        kcal: Math.round(Math.max(0, CORE.num(pick(it.kcal, it.calories, 0), 0))),
+        p: nonNeg(pick(it.p, it.protein, 0), 1),
+        f: nonNeg(pick(it.f, it.fat, 0), 1),
+        c: nonNeg(pick(it.c, it.carbs, 0), 1),
+        fib: nonNeg(pick(it.fib, it.fiber, 0), 1),
+        C: nonNeg(pick(it.C, null, null) !== null ? it.C : v.C, 2),
+        D: nonNeg(pick(it.D, null, null) !== null ? it.D : v.D, 2),
+        B12: nonNeg(pick(it.B12, null, null) !== null ? it.B12 : v.B12, 2),
+        Fe: nonNeg(pick(it.Fe, null, null) !== null ? it.Fe : pick(it.iron, v.iron, v.Fe), 2)
+      });
+    });
+    return out;
   }
   function parseFoodSegment(seg, products, unknown) {
     seg = seg.replace(/^\s*(?:и|а|ещё|еще|плюс)\s+/i, '').replace(/[.!?]+$/, '').trim();
@@ -361,5 +425,6 @@
     return { type: 'task', title: taskTitle, store: store || '', reminder_time: null, _source: 'local' };
   }
 
-  return { parseText: parseText, matchProduct: matchProduct, stem: stem, extractReminder: extractReminder, extractMoney: extractMoney, norm: norm };
+  return { parseText: parseText, matchProduct: matchProduct, matchProductInfo: matchProductInfo, makeFoodItem: makeFoodItem, extractQuantity: extractQuantity,
+    resolveFoodItems: resolveFoodItems, itemPer100: itemPer100, hasRawMarker: hasRawMarker, stem: stem, extractReminder: extractReminder, extractMoney: extractMoney, norm: norm };
 });
