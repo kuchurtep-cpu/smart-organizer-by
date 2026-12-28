@@ -396,12 +396,14 @@
     var it = state.shopping.filter(function (x) { return x.id === id; })[0]; if (!it) return;
     modalState = { type: 'purchase', id: id };
     var card = $('#modal-card');
-    card.innerHTML = '<h3 id="modal-title">Куплено: ' + esc(it.title) + '</h3>' +
+    card.innerHTML = '<div class="modal-scroll">' +
+      '<h3 id="modal-title">Куплено: ' + esc(it.title) + '</h3>' +
       '<p class="muted">' + esc(C.fmtNum(it.qty || 1, 2).replace(',00', '')) + ' ' + esc(it.unit || 'шт') + (it.store ? ' · ' + esc(it.store) : '') + '</p>' +
       '<div class="form-grid" style="grid-template-columns:1fr 1fr;margin-top:12px">' +
       '<label>Сколько заплатили, BYN<input id="m-price" type="number" inputmode="decimal" min="0" step="0.01" value="' + (it.estKop > 0 ? C.kopToInput(it.estKop) : '') + '" placeholder="0,00"></label>' +
       '<label>Магазин<select id="m-store">' + storeOptions(it.store || 'Другой', false) + '</select></label></div>' +
       '<p class="note">Сумма автоматически станет расходом за сегодня, а цена запомнится для следующих списков. Оставьте поле пустым, чтобы убрать товар без расхода.</p>' +
+      '</div>' +
       '<div class="modal-actions"><button class="btn" type="button" data-action="modal-close">Отмена</button><button class="primary-btn" type="button" data-action="modal-confirm">Записать покупку</button></div>';
     $('#modal').hidden = false;
     var inp = $('#m-price'); if (inp) { inp.focus(); inp.select(); }
@@ -518,7 +520,8 @@
     var items = m.items || [];
     if (!items.length) { toast('В записи нет продуктов для редактирования', 'warn'); return; }
     modalState = { type: 'meal-edit', id: id };
-    var h = '<h3 id="modal-title">Изменить КБЖУ</h3>' +
+    var h = '<div class="modal-scroll">' +
+      '<h3 id="modal-title">Изменить КБЖУ</h3>' +
       '<p class="muted">' + esc(m.title || '') + ' · ' + esc(C.timeHM(m.at)) + ' · ' + esc(m.mealType || '') + '</p>' +
       '<p class="note" style="margin-top:8px">Впишите значения за порцию (например, с этикетки) или измените вес. После сохранения КБЖУ на 100 г попадут в «Мои продукты» и будут использоваться в следующий раз.</p>' +
       '<div id="meal-edit-list">';
@@ -533,7 +536,7 @@
         '<label>Углеводы, г<input type="number" min="0" step="0.1" inputmode="decimal" data-me="c" value="' + esc(C.round(C.num(it.c, 0), 1)) + '"></label>' +
         '</div></div>';
     });
-    h += '</div><div class="modal-actions"><button class="btn" type="button" data-action="modal-close">Отмена</button><button class="primary-btn" type="button" data-action="meal-edit-save">Сохранить</button></div>';
+    h += '</div></div><div class="modal-actions"><button class="btn" type="button" data-action="modal-close">Отмена</button><button class="primary-btn" type="button" data-action="meal-edit-save">Сохранить</button></div>';
     var card = $('#modal-card'); card.innerHTML = h;
     $('#modal').hidden = false;
     var first = card.querySelector('[data-me="kcal"]'); if (first) { first.focus(); first.select(); }

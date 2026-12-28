@@ -239,12 +239,14 @@ main { padding-top: 18px; padding-bottom: 40px; }
 .warning-item { background: var(--accent-soft); color: var(--accent); border-radius: 10px; padding: 8px 11px; font-size: .82rem; font-weight: 600; }
 
 /* Модалка и тосты */
-.modal { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 16px; }
+.modal { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 16px; }
 .modal-backdrop { position: absolute; inset: 0; background: rgba(5, 15, 13, .55); backdrop-filter: blur(3px); }
-.modal-card { position: relative; width: 100%; max-width: 420px; background: var(--card); border-radius: 20px; padding: 18px; box-shadow: 0 24px 60px rgba(0, 0, 0, .35); border: 1px solid var(--line); }
+/* Карточка не выше экрана: прокручивается только содержимое, а кнопки всегда остаются видны. */
+.modal-card { position: relative; z-index: 1; width: 100%; max-width: 420px; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: var(--card); border-radius: 20px; padding: 18px; box-shadow: 0 24px 60px rgba(0, 0, 0, .35); border: 1px solid var(--line); }
+.modal-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; margin-right: -6px; padding-right: 6px; }
 .modal-card h3 { font-size: 1.08rem; margin-bottom: 4px; }
 .modal-card .inline-form { margin-top: 14px; }
-.modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+.modal-actions { flex: 0 0 auto; display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .toasts { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 90; display: grid; gap: 8px; width: min(94vw, 460px); pointer-events: none; }
 .toast { background: #10211e; color: #fff; border-radius: 13px; padding: 11px 14px; font-size: .88rem; font-weight: 500; box-shadow: 0 12px 30px rgba(0, 0, 0, .3); animation: toastIn .2s ease; pointer-events: auto; display: flex; gap: 10px; align-items: flex-start; }
 .toast--ok { background: #0f5f43; } .toast--warn { background: #92400e; } .toast--err { background: #991b1b; }
