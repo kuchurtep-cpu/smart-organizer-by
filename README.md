@@ -217,7 +217,7 @@ AI_MODEL=llama-3.3-70b-versatile
 ```powershell
 # из корня проекта (Node.js 18+)
 node tests/core.test.js
-# → Пройдено тестов: 48
+# → Пройдено тестов: 49
 node scripts/build-products.mjs --check
 # → docs/products.js актуален (122 продуктов)
 
@@ -240,7 +240,7 @@ Workflow **`.github/workflows/ci.yml`** запускается на каждый
 
 | Job | Что делает |
 |---|---|
-| `frontend` | Node 22: синтаксическая проверка JS-файлов + `node scripts/build-products.mjs --check` (сгенерированный `docs/products.js` совпадает с `data/products_base.json`) + `node tests/core.test.js` (48 тестов) |
+| `frontend` | Node 22: синтаксическая проверка JS-файлов + `node scripts/build-products.mjs --check` (сгенерированный `docs/products.js` совпадает с `data/products_base.json`) + `node tests/core.test.js` (49 тестов) |
 | `backend` | Python 3.12: установка `backend/requirements.txt` + `python tests/test_backend.py` (19 тестов, ИИ замокан) |
 | `bot` | Python 3.12: установка `bot/requirements.txt` + `python tests/test_bot.py` (32 теста, без сети и токена) |
 | `sw-cache` | `node scripts/check-sw-cache.mjs <base>`: если в `docs/` менялись файлы приложения, а `CACHE` в `docs/sw.js` — нет, job падает с подсказкой поднять версию. Для PR база — `origin/<base_ref>`, для push — `github.event.before`; первый push ветки и правки только в README/тестах не блокируются |
@@ -289,7 +289,7 @@ smart-organizer-by/
 ├─ shared/
 │  └─ products.py              # общий для backend и bot разбор продуктов: нормализация, приоритет «Мои продукты», сырое/готовое
 ├─ tests/
-│  ├─ core.test.js             # 48 тестов ядра и парсера (Node, без зависимостей)
+│  ├─ core.test.js             # 49 тестов ядра и парсера (Node, без зависимостей)
 │  ├─ test_backend.py          # 19 тестов API, прокси-IP, промпта и иерархии КБЖУ (unittest + TestClient)
 │  └─ test_bot.py              # 32 теста бота: хранилище, «Мои продукты», парсер, ИИ-мост, кнопка сохранения, напоминания, команды
 ├─ scripts/

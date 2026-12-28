@@ -32,7 +32,7 @@ jobs:
           node --check docs/sw.js
       - name: Справочник docs/products.js синхронен с data/products_base.json
         run: node scripts/build-products.mjs --check
-      - name: Тесты JS (48 тестов)
+      - name: Тесты JS (49 тестов)
         run: node tests/core.test.js
 
   backend:

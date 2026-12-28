@@ -159,12 +159,12 @@ test('itemPer100 и иерархия «Мои продукты -> база -> И
   items = PARSER.resolveFoodItems([{ name: 'Гречка', grams: 200, kcal: 999 }], catalog);
   assert.equal(items[0].source, 'my'); assert.equal(items[0].name, 'Гречка'); assert.equal(items[0].kcal, 300);
   // неизвестное блюдо — округлённая оценка ИИ с source='ai'
-  items = PARSER.resolveFoodItems([{ name: 'Шаурма авторская', grams: 250, calories: 512, protein: 25.5, fat: 20.2, carbs: 44.4 }], catalog);
+  items = PARSER.resolveFoodItems([{ name: 'Авторское блюдо шефа', grams: 250, calories: 512, protein: 25.5, fat: 20.2, carbs: 44.4 }], catalog);
   assert.equal(items.length, 1); assert.equal(items[0].source, 'ai'); assert.equal(items[0].kcal, 512); assert.equal(items[0].p, 25.5);
   // смешанный набор: каталог + ИИ
   items = PARSER.resolveFoodItems([
     { name: 'Гречка', grams: 200, kcal: 999 },
-    { name: 'Шаурма авторская', grams: 250, calories: 512, protein: 25.5, fat: 20.2, carbs: 44.4 }
+    { name: 'Авторское блюдо шефа', grams: 250, calories: 512, protein: 25.5, fat: 20.2, carbs: 44.4 }
   ], catalog);
   assert.deepEqual(items.map(i => i.source), ['my', 'ai']);
   assert.equal(items[0].kcal + items[1].kcal, 812);
