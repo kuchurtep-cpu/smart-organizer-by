@@ -112,6 +112,20 @@ class ParserUnitTests(unittest.TestCase):
         for phrase, expected in cases:
             self.assertEqual(sp.match_product(phrase, base)["name"], expected, phrase)
 
+        # Маркер в скобках — как в названиях позиций от ИИ: «Куриная грудка (сырая)».
+        self.assertEqual(sp.match_product("Куриная грудка (сырая)", base)["name"], "Куриная грудка (сырая)")
+        self.assertEqual(sp.match_product("Макароны (сухие)", base)["name"], "Макароны сухие")
+        # «с сыром» — это не маркер сырого продукта, выбирается готовая грудка.
+        self.assertEqual(sp.match_product("Куриная грудка с сыром", base)["name"], "Куриная грудка (готовая)")
+        ai_raw = {"type": "food", "title": "Сырая куриная грудка", "calories": 220, "items": [
+            {"name": "Куриная грудка (сырая)", "grams": 200, "calories": 220, "protein": 46.2, "fat": 3.8, "carbs": 0},
+        ]}
+        resolved = sp.resolve_food_draft(ai_raw, my_products=[], base_products=base)
+        self.assertEqual(resolved["items"][0]["name"], "Куриная грудка (сырая)")
+        self.assertEqual(resolved["items"][0]["source"], "base")
+        self.assertEqual(resolved["items"][0]["kcal"], 240)
+        self.assertFalse(resolved["has_ai_estimate"])
+
 
 class ProxyIpTests(unittest.TestCase):
     """Определение IP клиента для rate limit за reverse-proxy."""

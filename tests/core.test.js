@@ -146,6 +146,12 @@ test('сырое и готовое: по умолчанию готовый пр�
   r = food('Съел 200 г сухих макарон');
   assert.equal(r.items[0].name, 'Макароны сухие'); assert.equal(r.calories, 688);
   assert.equal(food('Съел 150 г гречневой каши').items[0].name, 'Гречка варёная');
+  // Маркер в скобках (так называют позиции ИИ) и «с сыром» (это не сырой продукт)
+  assert.equal(PARSER.matchProduct('Куриная грудка (сырая)').name, 'Куриная грудка (сырая)');
+  assert.equal(PARSER.matchProduct('Макароны (сухие)').name, 'Макароны сухие');
+  assert.equal(PARSER.matchProduct('Куриная грудка с сыром').name, 'Куриная грудка (готовая)');
+  const rawItems = PARSER.resolveFoodItems([{ name: 'Куриная грудка (сырая)', grams: 200, calories: 220, protein: 46.2, fat: 3.8, carbs: 0 }], P.products);
+  assert.equal(rawItems[0].name, 'Куриная грудка (сырая)'); assert.equal(rawItems[0].source, 'base'); assert.equal(rawItems[0].kcal, 240);
 });
 test('itemPer100 и иерархия «Мои продукты -> база -> ИИ»', () => {
   const per = PARSER.itemPer100({ grams: 250, kcal: 200, p: 10, f: 8, c: 20 });

@@ -225,13 +225,13 @@ async def parse_with_ai(text: str, now_iso: str | None = None, context: str | No
     try:
         try:
             completion = await client.chat.completions.create(
-                model=s["model"], messages=messages, temperature=0, max_tokens=900,
+                model=s["model"], messages=messages, temperature=0, max_tokens=3000,
                 response_format={"type": "json_object"},
             )
         except BadRequestError:
             # часть локальных моделей/серверов не поддерживает response_format
             completion = await client.chat.completions.create(
-                model=s["model"], messages=messages, temperature=0, max_tokens=900,
+                model=s["model"], messages=messages, temperature=0, max_tokens=3000,
             )
     except Exception as exc:  # сетевые ошибки, таймауты, 401/429/5xx провайдера
         raise AIUpstreamError(f"Провайдер ИИ недоступен: {type(exc).__name__}: {str(exc)[:200]}") from exc
