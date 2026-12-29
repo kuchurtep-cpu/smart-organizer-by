@@ -529,7 +529,7 @@
             html += '<div class="row-title">' + esc(m.title || items.map(function (i) { return i.name; }).join(', ')) + (mealHasAi(m) ? '<span class="estimate-tag" title="Часть значений получена от ИИ и является оценкой">оценка ИИ</span>' : '') + '</div>';
             html += '<div class="row-sub">' + sub + '</div>';
             html += '<div class="kbju-chips"><span class="kbju-chip">' + Math.round(kcal) + ' ккал</span><span class="kbju-chip kbju-chip--p">Б ' + C.fmtNum(p, 1) + '</span><span class="kbju-chip kbju-chip--f">Ж ' + C.fmtNum(f, 1) + '</span><span class="kbju-chip kbju-chip--c">У ' + C.fmtNum(c, 1) + '</span></div>';
-            html += '</div><button class="x-btn edit-btn" type="button" data-action="edit-meal" data-id="' + esc(m.id) + '" title="Изменить КБЖУ" aria-label="Изменить КБЖУ">✎</button><button class="x-btn" type="button" data-action="del-meal" data-id="' + esc(m.id) + '" title="Удалить запись" aria-label="Удалить запись">✕</button></div>';
+            html += '</div><button class="x-btn repeat-btn" type="button" data-action="repeat-meal" data-id="' + esc(m.id) + '" title="Повторить сегодня" aria-label="Повторить сегодня">↻</button><button class="x-btn edit-btn" type="button" data-action="edit-meal" data-id="' + esc(m.id) + '" title="Изменить КБЖУ" aria-label="Изменить КБЖУ">✎</button><button class="x-btn" type="button" data-action="del-meal" data-id="' + esc(m.id) + '" title="Удалить запись" aria-label="Удалить запись">✕</button></div>';
           });
           html += '</div></div>';
         });
@@ -584,6 +584,20 @@
     nameEl.focus();
   }
   function delMeal(id) { removeItemWithUndo('meals', id, 'Запись удалена'); }
+  /* Повтор приёма пищи в 1 клик: те же продукты добавляются в дневник сегодня. */
+  function repeatMeal(id) {
+    var m = null;
+    for (var i = 0; i < state.meals.length; i++) if (state.meals[i].id === id) { m = state.meals[i]; break; }
+    if (!m) return;
+    var items = JSON.parse(JSON.stringify(m.items || []));
+    var newId = uid();
+    state.meals.push({ id: newId, mealType: m.mealType || guessMealType(new Date()), at: new Date().toISOString(), title: m.title || '', items: items, estimate: !!m.estimate, source: 'repeat' });
+    if (ui.foodDate !== todayKey()) ui.foodDate = todayKey();
+    save(); renderAll();
+    var kcal = items.reduce(function (a, it) { return a + (it.kcal || 0); }, 0);
+    var label = m.title || items.map(function (i) { return i.name; }).join(', ') || 'запись';
+    toast('Повторено: ' + label + ' · ' + Math.round(kcal) + ' ккал', 'ok', 7000, { label: 'Отменить', fn: function () { removeItemWithUndo('meals', newId, 'Повтор отменён'); } });
+  }
   /* Список «Моих продуктов» с возможностью удалить ошибочно сохранённый продукт. */
   function renderMyProducts() {
     var box = $('#my-products'); if (!box) return;
@@ -1724,6 +1738,7 @@
       else if (a === 'buy-shop') openPurchase(id);
       else if (a === 'del-shop') delShopping(id);
       else if (a === 'del-meal') delMeal(id);
+      else if (a === 'repeat-meal') repeatMeal(id);
       else if (a === 'edit-meal') openMealEdit(id);
       else if (a === 'del-expense') delExpense(id);
       else if (a === 'del-my-product') delMyProduct(id);
@@ -1794,6 +1809,44 @@
     window.addEventListener('online', refreshAiStatus);
   }
 
+  /* Обновление PWA: когда новый Service Worker берёт управление, показываем
+   * баннер «Доступна новая версия — Обновить» вместо молчаливой подмены файлов. */
+  function initSW() {
+    if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
+    var hadController = !!navigator.serviceWorker.controller;
+    var bannerShown = false;
+    function showBanner() {
+      if (bannerShown) return;
+      bannerShown = true;
+      var box = document.createElement('div');
+      box.className = 'sw-update';
+      box.setAttribute('role', 'status');
+      var txt = document.createElement('span');
+      txt.textContent = 'Доступна новая версия приложения.';
+      var btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'sw-update__btn'; btn.textContent = 'Обновить';
+      btn.addEventListener('click', function () { location.reload(); });
+      var later = document.createElement('button');
+      later.type = 'button'; later.className = 'sw-update__later'; later.textContent = 'Позже';
+      later.addEventListener('click', function () { if (box.parentNode) box.parentNode.removeChild(box); });
+      box.appendChild(txt); box.appendChild(btn); box.appendChild(later);
+      document.body.appendChild(box);
+    }
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadController) return; // первый запуск — это обычная регистрация, не обновление
+      showBanner();
+    });
+    navigator.serviceWorker.register('./sw.js').then(function (reg) {
+      reg.addEventListener('updatefound', function () {
+        var nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', function () {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) showBanner();
+        });
+      });
+    }).catch(function () {});
+  }
+
   function init() {
     state = loadState();
     ui = { tab: 'today', foodDate: todayKey(), finMonth: C.monthKey(new Date()) };
@@ -1809,9 +1862,7 @@
     refreshAiStatus();
     tickReminders();
     setInterval(tickReminders, 15000);
-    try {
-      if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('./sw.js').catch(function () {});
-    } catch (e) {}
+    initSW();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
