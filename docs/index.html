@@ -36,21 +36,18 @@
 
   <main id="main" class="wrap">
     <section class="hero" aria-labelledby="hero-title">
-      <div class="hero-head">
-        <h1 id="hero-title">Что записать?</h1>
-        <p>Пишите как обычно — приложение само разложит фразу по делам, покупкам, расходам и питанию.</p>
-      </div>
+      <h1 id="hero-title" class="sr-only">Что записать?</h1>
       <form id="smart-form" class="smart-form" autocomplete="off">
-        <input id="smart-input" type="text" maxlength="500" placeholder="Например: купил молоко в Евроопте за 2.50" aria-label="Умный ввод" enterkeyhint="send">
+        <input id="smart-input" type="text" maxlength="500" placeholder="Купил молоко за 2.50, съел 2 яйца или напомни в 18:30…" aria-label="Умный ввод" enterkeyhint="send">
         <button id="btn-mic" class="icon-btn mic-btn" type="button" title="Голосовой ввод" aria-label="Голосовой ввод">🎤</button>
         <button class="primary-btn" type="submit">Записать</button>
       </form>
-      <div id="smart-hint" class="hint-line" role="status" aria-live="polite">Подсказка: «Съел 2 яйца и 200 г гречки», «Потратил 15 рублей на такси», «Напомни в 18:30 купить хлеб».</div>
+      <div id="smart-hint" class="hint-line" role="status" aria-live="polite"></div>
       <div class="chips" aria-label="Примеры фраз">
-        <button type="button" class="chip" data-example="Съел 2 яйца и 200 г гречки">Съел 2 яйца и 200 г гречки</button>
-        <button type="button" class="chip" data-example="Купил молоко в Евроопте за 2.50">Купил молоко в Евроопте за 2.50</button>
-        <button type="button" class="chip" data-example="Напомни в 18:30 купить хлеб в Копеечке">Напомни в 18:30 купить хлеб</button>
-        <button type="button" class="chip" data-example="Добавь в покупки молоко 2 л, хлеб и яйца 10 шт">Список покупок</button>
+        <button type="button" class="chip" data-example="Съел 2 яйца и 200 г гречки">🍳 Съел 2 яйца и 200 г гречки</button>
+        <button type="button" class="chip" data-example="Купил молоко в Евроопте за 2.50">🛒 Купил молоко за 2.50</button>
+        <button type="button" class="chip" data-example="Напомни в 18:30 купить хлеб в Копеечке">⏰ Напомни в 18:30 купить хлеб</button>
+        <button type="button" class="chip" data-example="Добавь в покупки молоко 2 л, хлеб и яйца 10 шт">📋 Список покупок</button>
       </div>
       <div id="preview" class="preview" hidden aria-live="polite"></div>
     </section>
@@ -90,7 +87,7 @@
             <input id="task-time" type="datetime-local" aria-label="Время напоминания" title="Напоминание (необязательно)">
             <button class="btn" type="submit">Добавить</button>
           </form>
-          <p class="note">Напоминание в браузере сработает, пока открыта эта вкладка (можно закрепить вкладку). Гарантированные push-напоминания в Telegram — следующий шаг, см. README.</p>
+          <details class="hint-details"><summary>Как работают напоминания</summary><p class="note">Напоминание в браузере сработает, пока открыта эта вкладка (можно закрепить вкладку). Гарантированные push-напоминания в Telegram — следующий шаг, см. README.</p></details>
         </div>
         <div class="card">
           <div class="card-head"><h2>Сводка дня</h2><span class="muted" id="summary-date"></span></div>
@@ -121,7 +118,7 @@
           <input id="shop-price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Цена, BYN" aria-label="Ориентировочная цена">
           <button class="btn" type="submit">Добавить</button>
         </form>
-        <p class="note">Цена необязательна: если она не указана, подставим последнюю цену из вашей истории покупок. При отметке «Куплено» сумма автоматически попадёт в расходы.</p>
+        <details class="hint-details"><summary>Как считается цена</summary><p class="note">Цена необязательна: если она не указана, подставим последнюю цену из вашей истории покупок. При отметке «Куплено» сумма автоматически попадёт в расходы.</p></details>
         <div id="shop-list"></div>
       </div>
       <div class="grid-2">
@@ -136,7 +133,7 @@
         <div class="card">
           <div class="card-head"><h2>Дневник питания</h2><input id="food-date" type="date" aria-label="Дата дневника"></div>
           <div id="food-diary"></div>
-          <p class="note">Нажмите на запись (или ✎), чтобы изменить КБЖУ за порцию — например, по этикетке; значения на 100 г сохранятся в «Мои продукты». Метки: <span class="src-badge src-badge--my">Мой</span> ваши продукты · <span class="src-badge src-badge--base">База</span> справочник · <span class="src-badge src-badge--ai">ИИ ~</span> оценка ИИ.</p>
+          <details class="hint-details"><summary>Как редактировать КБЖУ</summary><p class="note">Нажмите на запись (или ✎), чтобы изменить КБЖУ за порцию — например, по этикетке; значения на 100 г сохранятся в «Мои продукты». Метки: <span class="src-badge src-badge--my">Мой</span> ваши продукты · <span class="src-badge src-badge--base">База</span> справочник · <span class="src-badge src-badge--ai">ИИ ~</span> оценка ИИ.</p></details>
         </div>
         <div class="card">
           <div class="card-head"><h2>Добавить продукт вручную</h2></div>
@@ -150,7 +147,7 @@
             <label class="inline-check" title="Сохранить продукт в «Мои продукты» — потом можно изменить КБЖУ по этикетке"><input id="food-save-my" type="checkbox"> Сохранить в «Мои продукты»</label>
             <button class="btn" type="submit">Добавить</button>
           </form>
-          <p class="note" id="food-form-hint">В справочнике 123 популярных продукта и типовых блюда; «Мои продукты» важнее справочника. Нажмите на запись в дневнике, чтобы поправить КБЖУ по этикетке — значения на 100 г сохранятся в «Мои продукты», и веб с ботом будут считать по вашим цифрам. Галочка «Сохранить в „Мои продукты“» нужна, только если хотите завести свой продукт с нуля. Для сложного блюда опишите его словами в умном вводе — ИИ оценит состав (метка «ИИ ~»).</p>
+          <details class="hint-details"><summary>Как добавлять продукты</summary><p class="note" id="food-form-hint">В справочнике 123 популярных продукта и типовых блюда; «Мои продукты» важнее справочника. Нажмите на запись в дневнике, чтобы поправить КБЖУ по этикетке — значения на 100 г сохранятся в «Мои продукты», и веб с ботом будут считать по вашим цифрам. Галочка «Сохранить в „Мои продукты“» нужна, только если хотите завести свой продукт с нуля. Для сложного блюда опишите его словами в умном вводе — ИИ оценит состав (метка «ИИ ~»).</p></details>
         </div>
       </div>
       <div class="card">
@@ -160,7 +157,7 @@
       <div class="card">
         <div class="card-head"><h2>Нормы и витамины за день</h2><span class="muted" id="norms-note"></span></div>
         <div id="nutrient-table"></div>
-        <p class="note">Клетчатка, витамины и минералы — ориентировочное количество из учтённых продуктов. Недостаток по одному дню не означает дефицит; часть значений в справочнике может отсутствовать и учитывается как 0. Расчёт носит справочный характер и не является медицинской рекомендацией.</p>
+        <details class="hint-details"><summary>Как считаются нормы</summary><p class="note">Клетчатка, витамины и минералы — ориентировочное количество из учтённых продуктов. Недостаток по одному дню не означает дефицит; часть значений в справочнике может отсутствовать и учитывается как 0. Расчёт носит справочный характер и не является медицинской рекомендацией.</p></details>
       </div>
     </section>
 
@@ -203,15 +200,15 @@
         <div class="card-head"><h2>Профиль и настройки</h2><span class="muted">хранятся только в вашем браузере</span></div>
         <form id="profile-form" class="form-grid" autocomplete="off">
           <label>Имя<input id="pf-name" type="text" maxlength="40" placeholder="Как к вам обращаться"></label>
-          <label>Пол<select id="pf-sex"><option value="male">Мужской</option><option value="female">Женский</option></select></label>
-          <label>Возраст, лет<input id="pf-age" type="number" min="14" max="100" step="1"></label>
-          <label>Рост, см<input id="pf-height" type="number" min="120" max="230" step="1"></label>
-          <label>Вес, кг<input id="pf-weight" type="number" min="30" max="300" step="0.1" inputmode="decimal"></label>
-          <label>Активность<select id="pf-activity"></select></label>
           <label>Цель<select id="pf-goal"></select></label>
-          <label>Особый случай<select id="pf-special"><option value="none">Нет</option><option value="pregnant">Беременность</option><option value="lactating">Грудное вскармливание</option></select></label>
           <label>Бюджет на месяц, BYN<input id="pf-monthly" type="number" min="0" step="0.01" inputmode="decimal" placeholder="например, 1500"></label>
           <label>Дневной лимит, BYN<input id="pf-daily" type="number" min="0" step="0.01" inputmode="decimal" placeholder="авто = месяц / дни"></label>
+          <label>Пол<select id="pf-sex"><option value="male">Мужской</option><option value="female">Женский</option></select></label>
+          <label>Возраст, лет<input id="pf-age" type="number" min="14" max="100" step="1"></label>
+          <label>Вес, кг<input id="pf-weight" type="number" min="30" max="300" step="0.1" inputmode="decimal"></label>
+          <label>Рост, см<input id="pf-height" type="number" min="120" max="230" step="1"></label>
+          <label>Активность<select id="pf-activity"></select></label>
+          <label>Особый случай<select id="pf-special"><option value="none">Нет</option><option value="pregnant">Беременность</option><option value="lactating">Грудное вскармливание</option></select></label>
           <label>URL ИИ-бэкенда<input id="pf-backend" type="url" placeholder="http://localhost:8000"></label>
           <label>Токен API (если задан)<input id="pf-token" type="password" autocomplete="off" placeholder="необязательно"></label>
           <label class="check-label"><input id="pf-ai" type="checkbox"> Использовать ИИ-разбор фраз (бэкенд)</label>
@@ -222,7 +219,7 @@
           <button id="btn-save-profile" class="primary-btn" type="button">Сохранить настройки</button>
           <button id="btn-recalc" class="btn" type="button">Пересчитать предпросмотр</button>
         </div>
-        <p class="note">Формула: Миффлин–Сан Жеор × коэффициент активности; похудение — минус 15%, набор — плюс 10%; белок 1,4–1,6 г/кг, жиры 0,9 г/кг, углеводы — остаток. Для беременных, кормящих, подростков и при ИМТ ниже 18,5 дефицит не рассчитывается. Нормы витаминов и минералов — ориентир для взрослых (МР 2.3.1.2432-08, EFSA).</p>
+        <details class="hint-details"><summary>Как считается суточная норма</summary><p class="note">Формула: Миффлин–Сан Жеор × коэффициент активности; похудение — минус 15%, набор — плюс 10%; белок 1,4–1,6 г/кг, жиры 0,9 г/кг, углеводы — остаток. Для беременных, кормящих, подростков и при ИМТ ниже 18,5 дефицит не рассчитывается. Нормы витаминов и минералов — ориентир для взрослых (МР 2.3.1.2432-08, EFSA).</p></details>
       </div>
 
       <div class="card" id="data-card">
@@ -234,12 +231,12 @@
           <button id="btn-demo" class="btn" type="button">Загрузить демо-данные</button>
           <button id="btn-reset" class="btn btn-danger" type="button">Удалить все данные</button>
         </div>
-        <p class="note">Данные не уходят на сервер и хранятся только в этом браузере. При включённом ИИ-разборе на ваш бэкенд отправляется лишь текст фразы. Токен API в экспорт не попадает. Регулярно делайте экспорт: очистка браузера удалит записи. Перед импортом и удалением приложение само сохраняет резервную копию — её можно вернуть кнопкой «Восстановить копию».</p>
+        <details class="hint-details"><summary>Как хранятся данные</summary><p class="note">Данные не уходят на сервер и хранятся только в этом браузере. При включённом ИИ-разборе на ваш бэкенд отправляется лишь текст фразы. Токен API в экспорт не попадает. Регулярно делайте экспорт: очистка браузера удалит записи. Перед импортом и удалением приложение само сохраняет резервную копию — её можно вернуть кнопкой «Восстановить копию».</p></details>
       </div>
     </section>
 
     <footer class="footer">
-      <p><b>Дисклеймер.</b> Расчёт витаминов и микроэлементов носит справочный характер и не является медицинской рекомендацией. КБЖУ продуктов — усреднённые данные, ориентируйтесь на этикетки. При хронических заболеваниях, беременности и расстройствах пищевого поведения согласуйте питание с врачом.</p>
+      <details class="hint-details"><summary>Дисклеймер</summary><p class="note">Расчёт витаминов и микроэлементов носит справочный характер и не является медицинской рекомендацией. КБЖУ продуктов — усреднённые данные, ориентируйтесь на этикетки. При хронических заболеваниях, беременности и расстройствах пищевого поведения согласуйте питание с врачом.</p></details>
       <p class="muted">Умный день · прототип SmartLife BY · BYN · Europe/Minsk · <span id="storage-info"></span></p>
     </footer>
   </main>
