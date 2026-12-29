@@ -25,7 +25,7 @@
         <div><b>Умный день</b><small>SMARTLIFE · BY</small></div>
       </div>
       <div class="top-right">
-        <span id="ai-status" class="status status--local" title="Проверка ИИ-бэкенда…"><i></i><span>Локальный разбор</span></span>
+        <span id="ai-status" class="status status--local" role="status" aria-live="polite" title="Проверка ИИ-бэкенда…"><i></i><span>Локальный разбор</span></span>
         <button id="btn-install" class="icon-btn" type="button" title="Установить приложение на телефон" aria-label="Установить приложение" hidden>📲</button>
         <button id="btn-notify" class="icon-btn" type="button" title="Уведомления браузера" aria-label="Уведомления">🔔</button>
         <button id="btn-to-bot" class="icon-btn" type="button" title="Отправить данные в Telegram-бот" aria-label="Отправить в бот" hidden>📤</button>
@@ -45,7 +45,7 @@
         <button id="btn-mic" class="icon-btn mic-btn" type="button" title="Голосовой ввод" aria-label="Голосовой ввод">🎤</button>
         <button class="primary-btn" type="submit">Записать</button>
       </form>
-      <div id="smart-hint" class="hint-line">Подсказка: «Съел 2 яйца и 200 г гречки», «Потратил 15 рублей на такси», «Напомни в 18:30 купить хлеб».</div>
+      <div id="smart-hint" class="hint-line" role="status" aria-live="polite">Подсказка: «Съел 2 яйца и 200 г гречки», «Потратил 15 рублей на такси», «Напомни в 18:30 купить хлеб».</div>
       <div class="chips" aria-label="Примеры фраз">
         <button type="button" class="chip" data-example="Съел 2 яйца и 200 г гречки">Съел 2 яйца и 200 г гречки</button>
         <button type="button" class="chip" data-example="Купил молоко в Евроопте за 2.50">Купил молоко в Евроопте за 2.50</button>
@@ -147,11 +147,15 @@
             <input id="food-product" type="text" list="products-datalist" placeholder="Продукт: гречка, творог 5%…" aria-label="Продукт">
             <datalist id="products-datalist"></datalist>
             <input id="food-grams" type="number" min="1" max="20000" step="1" inputmode="numeric" placeholder="Граммы" aria-label="Граммы">
-            <label class="inline-check" title="Сохранить продукт в «Мои продукты» — потом можно изменить КБЖУ по этикетке"><input id="food-save-my" type="checkbox" checked> Сохранить в «Мои продукты»</label>
+            <label class="inline-check" title="Сохранить продукт в «Мои продукты» — потом можно изменить КБЖУ по этикетке"><input id="food-save-my" type="checkbox"> Сохранить в «Мои продукты»</label>
             <button class="btn" type="submit">Добавить</button>
           </form>
-          <p class="note" id="food-form-hint">В справочнике 123 популярных продукта и типовых блюда; «Мои продукты» важнее справочника. Отметьте «Сохранить в „Мои продукты“» или нажмите на запись в дневнике, чтобы поправить КБЖУ по этикетке — веб и бот будут считать по вашим значениям. Для сложного блюда опишите его словами в умном вводе — ИИ оценит состав (метка «ИИ ~»).</p>
+          <p class="note" id="food-form-hint">В справочнике 123 популярных продукта и типовых блюда; «Мои продукты» важнее справочника. Нажмите на запись в дневнике, чтобы поправить КБЖУ по этикетке — значения на 100 г сохранятся в «Мои продукты», и веб с ботом будут считать по вашим цифрам. Галочка «Сохранить в „Мои продукты“» нужна, только если хотите завести свой продукт с нуля. Для сложного блюда опишите его словами в умном вводе — ИИ оценит состав (метка «ИИ ~»).</p>
         </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Мои продукты</h2><span class="muted">ваши значения КБЖУ на 100 г — важнее справочника</span></div>
+        <div id="my-products"></div>
       </div>
       <div class="card">
         <div class="card-head"><h2>Нормы и витамины за день</h2><span class="muted" id="norms-note"></span></div>
@@ -182,6 +186,7 @@
             <input id="exp-title" type="text" maxlength="100" placeholder="На что (необязательно)" aria-label="Описание расхода">
             <select id="exp-category" aria-label="Категория"></select>
             <select id="exp-store" aria-label="Магазин"></select>
+            <input id="exp-date" type="date" aria-label="Дата расхода" title="Дата расхода (по умолчанию сегодня)">
             <button class="btn" type="submit">Записать</button>
           </form>
         </div>
@@ -225,10 +230,11 @@
         <div class="btn-row">
           <button id="btn-export" class="btn" type="button">Экспорт JSON</button>
           <label class="btn file-btn">Импорт JSON<input id="import-file" type="file" accept="application/json,.json" hidden></label>
+          <button id="btn-restore-backup" class="btn" type="button" title="Вернуть данные, сохранённые автоматически перед импортом или удалением">Восстановить копию</button>
           <button id="btn-demo" class="btn" type="button">Загрузить демо-данные</button>
           <button id="btn-reset" class="btn btn-danger" type="button">Удалить все данные</button>
         </div>
-        <p class="note">Данные не уходят на сервер и хранятся только в этом браузере. При включённом ИИ-разборе на ваш бэкенд отправляется лишь текст фразы. Регулярно делайте экспорт: очистка браузера удалит записи. Кнопка «Удалить все данные» стирает всё безвозвратно.</p>
+        <p class="note">Данные не уходят на сервер и хранятся только в этом браузере. При включённом ИИ-разборе на ваш бэкенд отправляется лишь текст фразы. Токен API в экспорт не попадает. Регулярно делайте экспорт: очистка браузера удалит записи. Перед импортом и удалением приложение само сохраняет резервную копию — её можно вернуть кнопкой «Восстановить копию».</p>
       </div>
     </section>
 
@@ -244,7 +250,6 @@
   </div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="./products.js"></script>
   <script src="./core.js"></script>
   <script src="./parser.js"></script>

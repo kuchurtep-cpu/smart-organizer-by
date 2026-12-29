@@ -15,6 +15,7 @@ import html
 import json
 import logging
 import math
+import re
 import secrets
 import sys
 from datetime import datetime
@@ -24,7 +25,10 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, Message, WebAppInfo
+from aiogram.types import (
+    CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, KeyboardButton, Message,
+    ReplyKeyboardMarkup, WebAppInfo,
+)
 
 from ai_bridge import parse_phrase
 from config import Config, get_config
@@ -64,20 +68,24 @@ def _install_url(app_url: str) -> str:
     return f"{app_url}{sep}install=1"
 
 
-def _app_keyboard(cfg: Config) -> InlineKeyboardMarkup | None:
+def _app_keyboard(cfg: Config) -> ReplyKeyboardMarkup | None:
+    """Кнопки приложения внизу чата.
+
+    web_app-кнопка должна быть именно в reply-клавиатуре (KeyboardButton), а не в
+    inline: только тогда Telegram передаёт приложению initData и разрешает
+    Telegram.WebApp.sendData — кнопку «📤 В бот» в приложении.
+    """
     if not cfg.app_url:
         return None
-    row: list[InlineKeyboardButton] = [
-        InlineKeyboardButton(text="📱 Открыть приложение", url=cfg.app_url),
-        InlineKeyboardButton(text="⬇️ Установить на телефон", url=_install_url(cfg.app_url)),
-    ]
-    # Кнопка с web_app открывает PWA внутри Telegram: тогда в приложении доступна
-    # Telegram.WebApp.sendData — кнопка «📤 В бот» в приложении шлёт данные сюда.
+    rows: list[list[KeyboardButton]] = [[
+        KeyboardButton(text="📱 Открыть приложение", url=cfg.app_url),
+        KeyboardButton(text="⬇️ Установить на телефон", url=_install_url(cfg.app_url)),
+    ]]
     try:
-        row.append(InlineKeyboardButton(text="📲 Открыть в Telegram", web_app=WebAppInfo(url=cfg.app_url)))
+        rows.append([KeyboardButton(text="📲 Открыть в Telegram", web_app=WebAppInfo(url=cfg.app_url))])
     except Exception:
         log.debug("WebAppInfo недоступен в этой версии aiogram", exc_info=True)
-    return InlineKeyboardMarkup(inline_keyboard=[row])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=False)
 
 
 def _app_html(cfg: Config) -> str:
@@ -171,6 +179,29 @@ async def cmd_app(message: Message, storage: Storage, cfg: Config) -> None:
 
 # --- данные из веб-приложения (Telegram.WebApp.sendData) ---
 
+def _webapp_day(payload: dict, now: datetime) -> str:
+    """День синхронизации YYYY-MM-DD из payload веб-приложения (по умолчанию — сегодня)."""
+    raw = payload.get("day") if isinstance(payload, dict) else None
+    if isinstance(raw, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw.strip()):
+        try:
+            datetime.strptime(raw.strip(), "%Y-%m-%d")
+            return raw.strip()
+        except ValueError:
+            pass
+    return now.strftime("%Y-%m-%d")
+
+
+def _webapp_meal_sig(meal: str, title: str, grams, kcal, p, f, c) -> tuple:
+    """Подпись приёма пищи для защиты от дублей при повторной синхронизации."""
+    def num(v, digits=1):
+        try:
+            return round(float(v), digits) if v is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+    return (" ".join(str(meal or "").split())[:40], " ".join(str(title or "").split())[:160],
+            num(grams, 0), num(kcal, 0), num(p), num(f), num(c))
+
+
 def _webapp_meals(payload: dict) -> list[dict]:
     """Нормализует список приёмов пищи из веб-приложения: [{meal, title, grams, kcal, p, f, c}]."""
     if not isinstance(payload, dict):
@@ -234,19 +265,46 @@ async def on_web_app_data(message: Message, storage: Storage, cfg: Config) -> No
         if not meals:
             await message.answer("⚠️ В данных приложения нет приёмов пищи для записи.")
             return
+        # Дата из приложения (например, «вчера»): сохраняем приёмы пищи на этот день,
+        # время берём текущее, чтобы не потерять порядок.
+        day = _webapp_day(payload, now)
+        tz_iso = now_iso[10:]  # «T12:00:00+03:00»
+        eaten_at = f"{day}{tz_iso}"
+        existing = await storage.meals_on(user_id, day + "T00:00:00")
+        seen: dict[tuple, int] = {}
+        for r in existing:
+            key = _webapp_meal_sig(r["meal_type"], r["title"], r["grams"], r["calories"],
+                                   r["protein"], r["fat"], r["carbs"])
+            seen[key] = seen.get(key, 0) + 1
         total_kcal = 0.0
+        added = 0
+        skipped = 0
         for m in meals:
             try:
                 kcal = float(m["kcal"]) if m["kcal"] is not None else None
             except (TypeError, ValueError):
                 kcal = None
+            sig = _webapp_meal_sig(m["meal"], m["title"], m["grams"], kcal, m["p"], m["f"], m["c"])
+            if seen.get(sig, 0) > 0:
+                # такой приём пищи уже есть в боте за этот день — не плодим дубль
+                seen[sig] -= 1
+                skipped += 1
+                continue
             if kcal:
                 total_kcal += kcal
             await storage.add_meal(user_id, m["meal"], m["title"], m["grams"], kcal,
-                                   m["p"], m["f"], m["c"], False, now_iso)
-        note = f"🍽 Из приложения записано приёмов пищи: {len(meals)}"
+                                   m["p"], m["f"], m["c"], False, eaten_at)
+            added += 1
+        if not added:
+            await message.answer(
+                f"✅ Все приёмы пищи из приложения ({skipped}) уже есть в боте за {day} — дубли не добавлены."
+            )
+            return
+        note = f"🍽 Из приложения записано приёмов пищи: {added} (за {day})"
         if total_kcal:
             note += f" ≈ {round(total_kcal)} ккал"
+        if skipped:
+            note += f" · уже были в боте: {skipped}"
         await message.answer(note)
         return
 
@@ -363,6 +421,8 @@ def _draft_preview(draft: dict, now: datetime, src: str) -> str:
             lines.append(f"Категория: {html.escape(str(draft['category']))}")
         if draft.get("store"):
             lines.append(f"Магазин: {html.escape(str(draft['store']))}")
+        if draft.get("date"):
+            lines.append(f"Дата: {html.escape(str(draft['date']))}")
     elif t == "shopping":
         items = draft.get("items") or []
         if items:
@@ -388,6 +448,8 @@ def _draft_preview(draft: dict, now: datetime, src: str) -> str:
     elif t == "task" and draft.get("reminder_time"):
         rt = str(draft["reminder_time"]).replace("T", " ")
         lines.append(f"Напоминание: {html.escape(rt)}")
+    elif t == "task" and draft.get("_reminderDefault"):
+        lines.append("⚠️ Время напоминания не распознано — дело запишется без напоминания. Укажите время, например: «напомни завтра в 10:00 …».")
     conf = draft.get("confidence")
     if isinstance(conf, (int, float)):
         lines.append(f"<i>Уверенность разбора: {conf:.0%}</i>")
@@ -462,8 +524,16 @@ async def _save_draft(draft: dict, user_id: int, now: datetime, storage: Storage
         if amt is None:
             return "⚠️ Сумма не указана — расход не записан. Отправьте фразу с суммой или используйте /spent."
         kopeks = round(amt * 100)
+        spent_at = now_iso
+        draft_date = str(draft.get("date") or "").strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", draft_date):
+            try:
+                datetime.strptime(draft_date, "%Y-%m-%d")
+                spent_at = draft_date + now_iso[10:]  # «вчера» и т.п. из фразы
+            except ValueError:
+                pass
         await storage.add_expense(user_id, kopeks, draft.get("category") or "Другое",
-                                  draft.get("store"), title, now_iso)
+                                  draft.get("store"), title, spent_at)
         if draft.get("store") or title:
             await storage.remember_price(user_id, title, kopeks, draft.get("store"), now_iso)
             # купленный товар убирается из списка покупок (как в веб-приложении)

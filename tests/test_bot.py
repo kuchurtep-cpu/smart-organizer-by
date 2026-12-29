@@ -278,6 +278,59 @@ class LocalParserTests(unittest.TestCase):
         d3 = parse_local("Позвонить врачу 9:05", self.NOW)
         self.assertEqual(d3["reminder_time"], "2026-12-28T09:05:00")
 
+    def test_expense_amount_ignores_units(self):
+        # «2 кг» / «2 л» — это количество, а не сумма
+        d = parse_local("Купил 2 кг картошки", self.NOW)
+        self.assertEqual(d["type"], "expense")
+        self.assertIsNone(d["amount_byn"])
+        d2 = parse_local("Купил молоко 2 л за 5 рублей", self.NOW)
+        self.assertEqual(d2["type"], "expense")
+        self.assertEqual(d2["amount_byn"], 5.0)
+        d3 = parse_local("Купил хлеб в Копеечке за 2 руб 50 коп", self.NOW)
+        self.assertEqual(d3["amount_byn"], 2.5)
+        self.assertEqual(d3["store"], "Копеечка")
+
+    def test_taxi_without_verb(self):
+        d = parse_local("Такси 15 рублей", self.NOW)
+        self.assertEqual(d["type"], "expense")
+        self.assertEqual(d["amount_byn"], 15.0)
+        self.assertEqual(d["category"], "Транспорт")
+
+    def test_expense_date(self):
+        d = parse_local("Вчера потратил 20 рублей на такси", self.NOW)
+        self.assertEqual(d["type"], "expense")
+        self.assertEqual(d["date"], "2026-12-26")
+        self.assertEqual(parse_local("Позавчера купил билеты за 30 рублей", self.NOW)["date"], "2026-12-25")
+        self.assertIsNone(parse_local("Купил хлеб за 2 рубля", self.NOW).get("date"))
+
+    def test_shopping_decimal_comma(self):
+        d = parse_local("Купить молоко 2,5%, хлеб и яйца", self.NOW)
+        self.assertEqual(d["type"], "shopping")
+        self.assertEqual(len(d["items"]), 3)
+        self.assertEqual(d["items"][0]["name"], "Молоко 2,5%")
+        d2 = parse_local("Добавь в покупки молоко 2,5% и хлеб", self.NOW)
+        self.assertEqual(len(d2["items"]), 2)
+
+    def test_reminder_weekday_relative_dayparts(self):
+        d = parse_local("Напомни в пятницу в 10:00 позвонить маме", self.NOW)
+        self.assertEqual(d["reminder_time"], "2027-01-01T10:00:00")
+        w = parse_local("Напомни в среду купить торт", self.NOW)
+        self.assertEqual(w["type"], "task")
+        self.assertEqual(w["reminder_time"], "2026-12-30T09:00:00")
+        r = parse_local("Напомни через неделю проверить отчёт", self.NOW)
+        self.assertEqual(r["reminder_time"], "2027-01-03T12:00:00")
+        h = parse_local("Напомни через полчаса позвонить", self.NOW)
+        self.assertEqual(h["reminder_time"], "2026-12-27T12:30:00")
+        m = parse_local("Напомни утром выпить таблетку", self.NOW)
+        self.assertEqual(m["reminder_time"], "2026-12-28T09:00:00")  # 12:00 — утро уже прошло
+
+    def test_reminder_without_time_warns(self):
+        d = parse_local("Напомни позвонить маме", self.NOW)
+        self.assertEqual(d["type"], "task")
+        self.assertIsNone(d["reminder_time"])
+        self.assertTrue(d.get("_reminderDefault"))
+        self.assertNotIn("_reminderDefault", parse_local("Позвонить маме", self.NOW))
+
 
 class ConfigTests(unittest.TestCase):
     def test_app_url_env(self):
@@ -380,12 +433,15 @@ class AppLinkTests(unittest.TestCase):
 
         cfg = Config(tz_name="Europe/Minsk", tz=TZ, app_url="https://x.github.io/app")
         kb = main._app_keyboard(cfg)
-        self.assertEqual(len(kb.inline_keyboard[0]), 3)
-        self.assertEqual(kb.inline_keyboard[0][0].url, "https://x.github.io/app")
-        self.assertEqual(kb.inline_keyboard[0][1].url, "https://x.github.io/app?install=1")
-        # третья кнопка открывает PWA внутри Telegram (web_app) — мост sendData
-        self.assertIsNotNone(kb.inline_keyboard[0][2].web_app)
-        self.assertEqual(kb.inline_keyboard[0][2].web_app.url, "https://x.github.io/app")
+        # reply-клавиатура: только из KeyboardButton с web_app Telegram передаёт initData
+        # и разрешает sendData — иначе кнопка «📤 В бот» в приложении не работает
+        self.assertEqual(len(kb.keyboard[0]), 2)
+        self.assertEqual(kb.keyboard[0][0].url, "https://x.github.io/app")
+        self.assertEqual(kb.keyboard[0][1].url, "https://x.github.io/app?install=1")
+        self.assertEqual(len(kb.keyboard[1]), 1)
+        self.assertIsNotNone(kb.keyboard[1][0].web_app)
+        self.assertEqual(kb.keyboard[1][0].web_app.url, "https://x.github.io/app")
+        self.assertTrue(kb.resize_keyboard)
         html_text = main._app_html(cfg)
         self.assertIn("Умный день", html_text)
         self.assertIn("install=1", html_text)
@@ -449,6 +505,31 @@ class WebAppBridgeTests(unittest.TestCase):
         self.assertEqual(len(meals), 50)
         self.assertEqual(len(meals[0]["title"]), 160)
 
+    def test_webapp_day_and_dedupe_signature(self):
+        main = bot_main
+        now = datetime(2026, 12, 27, 12, 0, tzinfo=TZ)
+        self.assertEqual(main._webapp_day({"day": "2026-12-26"}, now), "2026-12-26")
+        self.assertEqual(main._webapp_day({"day": "вчера"}, now), "2026-12-27")
+        self.assertEqual(main._webapp_day({"day": "2026-02-31"}, now), "2026-12-27")
+        self.assertEqual(main._webapp_day({}, now), "2026-12-27")
+        sig = main._webapp_meal_sig("Завтрак", " овсянка   200 г ", 200, 220, 6, 4, 40)
+        self.assertEqual(sig, main._webapp_meal_sig("Завтрак", "овсянка 200 г", 200.4, 220, 6.0, 4, 40))
+        self.assertNotEqual(sig, main._webapp_meal_sig("Обед", "овсянка 200 г", 200, 220, 6, 4, 40))
+        self.assertNotEqual(sig, main._webapp_meal_sig("Завтрак", "овсянка 200 г", 250, 220, 6, 4, 40))
+
+    def test_draft_preview_warns_missing_reminder_time(self):
+        main = bot_main
+        now = datetime(2026, 12, 27, 12, 0, tzinfo=TZ)
+        text = main._draft_preview({"type": "task", "title": "Позвонить маме", "reminder_time": None,
+                                    "_reminderDefault": True}, now, "Локальный разбор")
+        self.assertIn("Время напоминания не распознано", text)
+        text2 = main._draft_preview({"type": "task", "title": "Позвонить маме", "reminder_time": None},
+                                    now, "Локальный разбор")
+        self.assertNotIn("не распознано", text2)
+        text3 = main._draft_preview({"type": "expense", "title": "Такси", "amount_byn": 20.0,
+                                     "category": "Транспорт", "date": "2026-12-26"}, now, "Локальный разбор")
+        self.assertIn("Дата: 2026-12-26", text3)
+
 
 class AIBridgeTests(unittest.TestCase):
     def test_no_backend_falls_back_to_local(self):
@@ -478,6 +559,10 @@ class AIBridgeTests(unittest.TestCase):
         out3 = _merge(local, ai3)
         self.assertEqual(out3["source"], "ai")
         self.assertEqual(out3["model"], "qwen/qwen4-35b-a3b")
+        # дата расхода («вчера») переносится из ответа ИИ
+        local_e = parse_local("Потратил 20 рублей на такси", datetime(2026, 12, 27, 12, 0, tzinfo=TZ))
+        out4 = _merge(local_e, {"type": "expense", "title": "Такси", "amount_byn": 20, "date": "2026-12-26"})
+        self.assertEqual(out4["date"], "2026-12-26")
 
     def test_local_food_phrase_uses_catalog(self):
         import ai_bridge

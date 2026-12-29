@@ -340,5 +340,92 @@ test('reminder_time HH:MM → ближайшее будущее время', () 
   const n = CORE.normalizeParsed({ type: 'task', title: 'X', reminder_time: '13:00' }, NOW);
   assert.equal(new Date(n.reminder_time).getDate(), 28);
 });
+test('normalizeParsed переносит дату расхода и флаг «время не распознано»', () => {
+  const e = CORE.normalizeParsed({ type: 'expense', title: 'Такси', amount_byn: 20, date: '2026-12-26' });
+  assert.equal(e.date, '2026-12-26');
+  assert.equal(CORE.normalizeParsed({ type: 'expense', title: 'X', date: '2026-02-31' }).date, null);
+  assert.equal(CORE.normalizeParsed({ type: 'expense', title: 'X', date: 'вчера' }).date, null);
+  const t = CORE.normalizeParsed({ type: 'task', title: 'Позвонить', reminder_time: null, _reminderDefault: true });
+  assert.equal(t.reminder_time, null); assert.equal(t._reminderDefault, true);
+});
+
+console.log('Пересчёт порции при смене веса');
+test('scalePortion масштабирует КБЖУ и микронутриенты', () => {
+  const item = { grams: 100, kcal: 200, p: 10, f: 5, c: 20, fib: 4, C: 10, D: 1, B12: 2, Fe: 3 };
+  const s = CORE.scalePortion(item, 150, null);
+  assert.equal(s.grams, 150); assert.equal(s.kcal, 300); assert.equal(s.p, 15); assert.equal(s.f, 7.5); assert.equal(s.c, 30);
+  assert.equal(s.fib, 6); assert.equal(s.C, 15); assert.equal(s.Fe, 4.5);
+  assert.equal(item.grams, 100); assert.equal(item.kcal, 200); // исходный объект не мутируется
+});
+test('scalePortion не трогает поля, введённые вручную', () => {
+  const item = { grams: 100, kcal: 200, p: 10, f: 5, c: 20, fib: 4 };
+  const s = CORE.scalePortion(item, 200, { kcal: 450, p: 12 });
+  assert.equal(s.kcal, 450); assert.equal(s.p, 12); assert.equal(s.f, 10); assert.equal(s.c, 40); assert.equal(s.fib, 8);
+});
+test('scalePortion: некорректный новый вес не портит запись', () => {
+  const s = CORE.scalePortion({ grams: 100, kcal: 200 }, -5, null);
+  assert.equal(s.grams, 100); assert.equal(s.kcal, 200);
+});
+
+console.log('Локальный парсер: исправления');
+test('Съел 3 блина со сметаной — два продукта с весами', () => {
+  const r = parse('Съел 3 блина со сметаной');
+  assert.equal(r.type, 'food'); assert.equal(r.items.length, 2);
+  assert.equal(r.items[0].name, 'Блины'); assert.equal(r.items[0].grams, 150);
+  assert.equal(r.items[1].name, 'Сметана 15%'); assert.equal(r.items[1].grams, 15);
+});
+test('Единицы веса и объёма не становятся суммой', () => {
+  assert.equal(parse('Купил 2 кг картошки').amount_byn, null);
+  assert.equal(parse('Купил 2 кг картошки за 3 рубля').amount_byn, 3);
+  const m = parse('Купил молоко 2 л за 5 рублей');
+  assert.equal(m.type, 'expense'); assert.equal(m.amount_byn, 5);
+});
+test('Запятая внутри числа не режет список покупок', () => {
+  const r = parse('Купить молоко 2,5%, хлеб и яйца');
+  assert.equal(r.type, 'shopping'); assert.equal(r.items.length, 3);
+  assert.deepEqual(r.items.map(i => i.title), ['Молоко 2,5%', 'Хлеб', 'Яйца']);
+  assert.equal(parse('Добавь в покупки молоко 2,5% и хлеб').items.length, 2);
+});
+test('Такси 15 рублей — расход в категорию Транспорт', () => {
+  const r = parse('Такси 15 рублей');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 15); assert.equal(r.category, 'Транспорт');
+});
+test('Купил хлеб в Копеечке за 2 руб 50 коп → 2.5', () => {
+  const r = parse('Купил хлеб в Копеечке за 2 руб 50 коп');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 2.5); assert.equal(r.store, 'Копеечка');
+});
+test('Обед в кафе за 12,40 — расход 12.4', () => {
+  const r = parse('Обед в кафе за 12,40');
+  assert.equal(r.type, 'expense'); assert.equal(r.amount_byn, 12.4); assert.equal(r.category, 'Кафе и доставка');
+});
+test('Вчера и позавчера — дата расхода', () => {
+  const a = parse('Вчера потратил 20 рублей на такси');
+  assert.equal(a.type, 'expense'); assert.equal(a.amount_byn, 20); assert.equal(a.category, 'Транспорт'); assert.equal(a.date, '2026-12-26');
+  const b = parse('Позавчера купил билеты за 30 рублей');
+  assert.equal(b.type, 'expense'); assert.equal(b.amount_byn, 30); assert.equal(b.date, '2026-12-25');
+  assert.equal(parse('Купил хлеб за 2 рубля').date, null);
+});
+test('Напоминание: день недели и время', () => {
+  const r = parse('Напомни в пятницу в 10:00 позвонить маме');
+  assert.equal(r.type, 'task'); assert.equal(r.title, 'Позвонить маме');
+  const d = new Date(r.reminder_time);
+  assert.equal(d.getFullYear(), 2027); assert.equal(d.getMonth(), 0); assert.equal(d.getDate(), 1); assert.equal(d.getHours(), 10);
+  const w = parse('Напомни в среду купить торт');
+  assert.equal(w.title, 'Купить торт');
+  const wd = new Date(w.reminder_time); assert.equal(wd.getDate(), 30); assert.equal(wd.getHours(), 9);
+});
+test('Напоминание: через неделю, полчаса, утром', () => {
+  assert.equal(new Date(parse('Напомни через неделю проверить отчёт').reminder_time).getTime(), NOW.getTime() + 7 * 24 * 3600 * 1000);
+  assert.equal(new Date(parse('Напомни через полчаса позвонить').reminder_time).getTime(), NOW.getTime() + 30 * 60000);
+  const tm = new Date(parse('Напомни завтра утром выпить таблетку').reminder_time);
+  assert.equal(tm.getDate(), 28); assert.equal(tm.getHours(), 9);
+  const m = new Date(parse('Напомни утром выпить таблетку').reminder_time);
+  assert.equal(m.getDate(), 28); assert.equal(m.getHours(), 9); // 14:00 → утро уже прошло, значит завтра
+});
+test('«Напомни» без времени — без напоминания и с предупреждением', () => {
+  const r = parse('Напомни позвонить маме');
+  assert.equal(r.type, 'task'); assert.equal(r.reminder_time, null); assert.equal(r._reminderDefault, true);
+  assert.ok(!parse('Позвонить маме')._reminderDefault);
+});
 
 console.log('\nПройдено тестов: ' + passed);

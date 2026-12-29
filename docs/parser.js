@@ -17,6 +17,17 @@
     return w;
   }
   function tokens(s) { return norm(s).split(/[^a-zа-я0-9%,.]+/).filter(Boolean); }
+  /* Деление перечисления на позиции: запятая внутри числа («2,5%», «1,5 кг») не разделитель. */
+  function splitList(s) {
+    var t = String(s || '').replace(/(\d),(\d)/g, '$1\u0001$2');
+    return t.split(/\s*[,;+]\s*|\s+и\s+/).map(function (x) { return x.replace(/\u0001/g, ',').trim(); }).filter(Boolean);
+  }
+  /* Убирает пунктуацию, но сохраняет запятую внутри чисел («2,5%»). */
+  function cleanPunct(s, dash) {
+    var t = String(s || '').replace(/(\d),(\d)/g, '$1\u0001$2');
+    t = dash ? t.replace(/[.,:;!?\-–—]+/g, ' ') : t.replace(/[.,:;!?]+/g, ' ');
+    return t.replace(/\u0001/g, ',').replace(/\s+/g, ' ').trim();
+  }
   var NUMWORDS = { 'один': 1, 'одна': 1, 'одно': 1, 'два': 2, 'две': 2, 'три': 3, 'четыре': 4, 'пять': 5, 'шесть': 6, 'семь': 7, 'восемь': 8, 'девять': 9, 'десять': 10, 'полтора': 1.5 };
 
   /* Явное указание сухого/сырого продукта (по словам, поэтому «(сырая)» тоже подходит).
@@ -84,17 +95,30 @@
   /* ---------- Время и напоминания ---------- */
   var DAY_WORDS = { 'сегодня': 0, 'завтра': 1, 'послезавтра': 2 };
   var DAY_PARTS = { 'утром': 9, 'днем': 13, 'вечером': 19, 'ночью': 23 };
-  function nextTenMinutes(now) { var d = new Date(now.getTime() + 60 * 60000); d.setSeconds(0, 0); return d; }
+  var WEEKDAY_NAMES = [['воскресень', 0], ['понедельник', 1], ['вторник', 2], ['сред', 3], ['четверг', 4], ['пятниц', 5], ['суббот', 6]];
+  var WEEKDAY_RE = /(?<![а-яa-z])(воскресень[ея]|понедельник|вторник|сред(?:а|у|ы|ой)|четверг|пятниц(?:а|у|ы)?|суббот(?:а|у|ы)?)(?![а-яa-z])/;
+  function weekdayDow(word) {
+    for (var i = 0; i < WEEKDAY_NAMES.length; i++) if (String(word).indexOf(WEEKDAY_NAMES[i][0]) === 0) return WEEKDAY_NAMES[i][1];
+    return null;
+  }
   function extractReminder(text, now) {
     var s = ' ' + norm(text) + ' ';
     var when = null, explicitDay = false, hasClock = false;
-    var m = s.match(/через\s+(\d+(?:[.,]\d+)?|полтора|один|два|три)\s*(минут[аыу]?|мин|час[аов]*|ч|день|дня|дней)(?![а-яa-z])/);
+    var m = s.match(/через\s+(полчаса|пол\s*часа|неделю)(?![а-яa-z])/);
     if (m) {
-      var n = m[1] === 'полтора' ? 1.5 : (NUMWORDS[m[1]] || parseFloat(m[1].replace(',', '.')));
-      var unit = m[2];
-      var mult = /^мин/.test(unit) ? 60000 : /^(час|ч)/.test(unit) ? 3600000 : 86400000;
-      when = new Date(now.getTime() + Math.round(n * mult));
+      var plusMin = /пол/.test(m[1]) ? 30 : 7 * 24 * 60;
+      when = new Date(now.getTime() + plusMin * 60000);
       hasClock = true; explicitDay = true;
+    }
+    if (!when) {
+      m = s.match(/через\s+(\d+(?:[.,]\d+)?|полтора|один|два|три)\s*(минут[аыу]?|мин|час[аов]*|ч|день|дня|дней|недел[юиь]?)(?![а-яa-z])/);
+      if (m) {
+        var n = m[1] === 'полтора' ? 1.5 : (NUMWORDS[m[1]] || parseFloat(m[1].replace(',', '.')));
+        var unit = m[2];
+        var mult = /^мин/.test(unit) ? 60000 : /^(час|ч)/.test(unit) ? 3600000 : /^недел/.test(unit) ? 7 * 86400000 : 86400000;
+        when = new Date(now.getTime() + Math.round(n * mult));
+        hasClock = true; explicitDay = true;
+      }
     }
     if (!when) {
       var time = null;
@@ -110,18 +134,28 @@
       var off = null;
       var w = s.match(/(?<![а-яa-z])(сегодня|завтра|послезавтра)(?![а-яa-z])/);
       if (w) { off = DAY_WORDS[w[1]]; explicitDay = true; }
+      var targetDow = null;
+      var wd = s.match(WEEKDAY_RE);
+      if (wd) { targetDow = weekdayDow(wd[1]); if (targetDow !== null) explicitDay = true; }
       if (!time && !explicitDay) {
         var dp = s.match(/(?<![а-яa-z])(утром|днем|вечером|ночью)(?![а-яa-z])/);
         if (dp) { time = { h: DAY_PARTS[dp[1]], min: 0 }; hasClock = true; }
       }
-      if (time || off !== null) {
+      if (time || off !== null || targetDow !== null) {
         var base = new Date(now.getTime());
+        var dayOff = off || 0;
+        if (targetDow !== null) {
+          dayOff = (targetDow - base.getDay() + 7) % 7;
+          if (dayOff === 0) dayOff = 7; // «в пятницу» в пятницу — следующая неделя
+        }
         if (time) {
-          var cand = new Date(base.getFullYear(), base.getMonth(), base.getDate() + (off || 0), time.h, time.min, 0, 0);
-          if (off === null && cand.getTime() <= now.getTime()) cand.setDate(cand.getDate() + 1);
+          var cand = new Date(base.getFullYear(), base.getMonth(), base.getDate() + dayOff, time.h, time.min, 0, 0);
+          if (off === null && targetDow === null && cand.getTime() <= now.getTime()) cand.setDate(cand.getDate() + 1);
           when = cand;
         } else {
-          var d2 = new Date(base.getFullYear(), base.getMonth(), base.getDate() + off, 9, 0, 0, 0);
+          var d2 = new Date(base.getFullYear(), base.getMonth(), base.getDate() + dayOff, 9, 0, 0, 0);
+          if (off === null && targetDow === null && d2.getTime() <= now.getTime()) d2.setDate(d2.getDate() + 1);
+          if (off === 0 && targetDow === null && d2.getTime() <= now.getTime()) d2 = new Date(now.getTime() + 3600000);
           when = d2;
         }
       }
@@ -131,8 +165,11 @@
   function stripReminderWords(text) {
     return (' ' + norm(text) + ' ')
       .replace(/^\s*(?:пожалуйста\s+)?напомн(?:и|ите|ишь|ить)?(?:\s+мне)?\s*/i, ' ')
-      .replace(/через\s+(?:\d+(?:[.,]\d+)?|полтора|один|два|три)\s*(?:минут[аыу]?|мин|час[аов]*|ч|день|дня|дней)(?![а-яa-z])/gi, ' ')
+      .replace(/через\s+(?:полчаса|пол\s*часа|неделю)(?![а-яa-z])/gi, ' ')
+      .replace(/через\s+(?:\d+(?:[.,]\d+)?|полтора|один|два|три)\s*(?:минут[аыу]?|мин|час[аов]*|ч|день|дня|дней|недел[юиь]?)(?![а-яa-z])/gi, ' ')
       .replace(/(?<![а-яa-z])(?:сегодня|завтра|послезавтра)(?![а-яa-z])/gi, ' ')
+      .replace(/(?:^|\s)(?:в|во)\s+(?:понедельник|вторник|сред(?:а|у|ы|ой)|четверг|пятниц(?:а|у|ы)?|суббот(?:а|у|ы)?|воскресень[ея])(?![а-яa-z])/gi, ' ')
+      .replace(/(?<![а-яa-z])(?:понедельник|вторник|сред(?:а|у|ы|ой)|четверг|пятниц(?:а|у|ы)?|суббот(?:а|у|ы)?|воскресень[ея])(?![а-яa-z])/gi, ' ')
       .replace(/(?:^|\s)в\s+\d{1,2}(?::\d{2})?\s*(?:утра|вечера|дня|ночи)?(?=[\s,.!?]|$)/gi, ' ')
       .replace(/(?<![а-яa-z\d])\d{1,2}:\d{2}(?![а-яa-z\d])/g, ' ')
       .replace(/(?<![а-яa-z])(?:утром|днем|вечером|ночью)(?![а-яa-z])/gi, ' ')
@@ -141,20 +178,21 @@
   function cleanTaskTitle(text) {
     var s = ' ' + norm(text) + ' ';
     s = s.replace(/(?<![а-яa-z])(пожалуйста|мне|надо|нужно|срочно|добавь|добавить|запиши|внеси)(?![а-яa-z])/g, ' ');
-    s = s.replace(/[.,:;!?]+/g, ' ').replace(/\s+/g, ' ').trim();
+    s = cleanPunct(s);
     return capitalize(s);
   }
 
   /* ---------- Деньги ---------- */
+  /* Сумма из фразы. Числа с единицами количества/веса («2 кг», «2 л», «2,5%») суммой не считаются;
+   * «2 руб 50 коп» -> 2.5; «Купил молоко 2 л за 5 рублей» -> 5 (а не 2). */
   function extractMoney(text) {
     var s = norm(text).replace(/₽/g, ' руб ').replace(/\s+/g, ' ');
     var m = s.match(/(\d+)\s*(?:руб[а-я]*|р\.?|бр)\s*(\d{1,2})\s*(?:коп[а-я]*|к\.?)(?![а-я])/);
     if (m) return { kop: CORE.toKop(m[1] + '.' + ((m[2] + '00').slice(0, 2))), raw: m[0] };
     var patterns = [
-      /(?:за|на|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|цена|стоит|стоило|вышло|обошлось|всего|итого|чек)\s*:?\s*(\d+(?:[.,]\d{1,2})?)\s*(?:руб[а-я]*|р\.?|byn|бел\.?\s*руб[а-я]*)?/,
-      /(\d+(?:[.,]\d{1,2})?)\s*(?:руб[а-я]*|р\.|byn|бел\.?\s*руб[а-я]*)/,
-      /(\d+[.,]\d{1,2})/,
-      /(\d+)/
+      /(\d+(?:[.,]\d{1,2})?)\s*(?:руб[а-я]*|р\.(?![а-яa-z])|byn|бел\.?\s*руб[а-я]*)/,
+      /(?:за|на|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|цена|стоит|стоило|вышло|обошлось|всего|итого|чек)\s*:?\s*(\d+(?:[.,]\d{1,2})?)(?!\s*(?:%|кг|г|гр|л|литр|мл|шт))/,
+      /(\d+[.,]\d{1,2})(?!\s*(?:%|кг|г|гр|л|литр|мл|шт))/
     ];
     for (var i = 0; i < patterns.length; i++) {
       var mm = s.match(patterns[i]);
@@ -181,11 +219,20 @@
   function cleanTitle(text) {
     var s = ' ' + norm(text) + ' ';
     var W = '(?<![а-яa-z])', E = '(?![а-яa-z])';
-    s = s.replace(new RegExp(W + '(пожалуйста|мне|надо|нужно|сегодня|завтра|срочно)' + E, 'g'), ' ');
+    s = s.replace(new RegExp(W + '(пожалуйста|мне|надо|нужно|сегодня|завтра|вчера|позавчера|срочно)' + E, 'g'), ' ');
     s = s.replace(new RegExp(W + '(купил[аи]?|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|покупка|расход|потрачено|добавь|добавить|запиши|внеси|в список покупок|в покупки|в список|купить|куплю|напомни|напомнить|съел[аи]?|съели|поел[аи]?|перекусил[аи]?|выпил[аи]?)' + E, 'g'), ' ');
     s = s.replace(new RegExp(W + '(за|на|в|во|из|у|по|руб[а-я]*|р|byn|коп[а-я]*|бел[а-я]*|шт[а-я]*)' + E, 'g'), ' ');
-    s = s.replace(/[.,:;!?\-–—]+/g, ' ').replace(/\s+/g, ' ').trim();
+    s = cleanPunct(s, true);
     return capitalize(s);
+  }
+  /* Дата расхода: «вчера»/«позавчера»/«сегодня» -> YYYY-MM-DD, иначе null. */
+  function extractDate(text, now) {
+    var s = norm(text);
+    var m = s.match(/(?<![а-яa-z])(сегодня|вчера|позавчера)(?![а-яa-z])/);
+    if (!m) return null;
+    var off = m[1] === 'вчера' ? -1 : m[1] === 'позавчера' ? -2 : 0;
+    var d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + off);
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
   }
 
   /* ---------- Питание ---------- */
@@ -300,13 +347,13 @@
     rest = rest.replace(/\s+/g, ' ').trim();
     if (!rest) return null;
     var unknown = [], items = [];
-    var parts = rest.split(/\s*[,;+]\s*|\s+и\s+/).map(function (x) { return x.trim(); }).filter(Boolean);
+    var parts = splitList(rest);
     parts.forEach(function (part) {
-      // "гречка с котлетой": делим по " с ", если выражение не является одним составным продуктом ("кофе с молоком")
+      // "гречка с котлетой": делим по " с "/" со ", если выражение не является одним составным продуктом ("кофе с молоком")
       var info = matchProductInfo(part, products);
       var wholeIsProduct = info && info.aliasTokens >= contentTokenCount(part);
-      if (!wholeIsProduct && /\s+с\s+/i.test(part)) {
-        part.split(/\s+с\s+/i).forEach(function (sub) { items = items.concat(parseFoodSegment(sub, products, unknown)); });
+      if (!wholeIsProduct && /\s+со?\s+/i.test(part)) {
+        part.split(/\s+со?\s+/i).forEach(function (sub) { items = items.concat(parseFoodSegment(sub, products, unknown)); });
       } else {
         items = items.concat(parseFoodSegment(part, products, unknown));
       }
@@ -342,7 +389,7 @@
     rest = rest.replace(/\s+/g, ' ').trim();
     if (!rest) return null;
     var items = [];
-    rest.split(/\s*[,;+]\s*|\s+и\s+/).forEach(function (part) {
+    splitList(rest).forEach(function (part) {
       part = part.trim(); if (!part) return;
       var qty = 1, unit = 'шт', title = part;
       var m = part.match(/(\d+(?:[.,]\d+)?)\s*(л|литр(?:ов|а)?|мл|кг|г|гр|шт[а-я]*|штук[а-я]*|уп[а-я]*|упаков[а-я]*|пач[а-я]*|пакет[а-я]*|бутыл[а-я]*|банк[а-я]*)(?![а-яa-z])/);
@@ -352,7 +399,7 @@
         unit = /^л/.test(u) ? 'л' : /^мл/.test(u) ? 'мл' : /^кг/.test(u) ? 'кг' : /^г/.test(u) ? 'г' : /^уп|^упак/.test(u) ? 'упак' : /^пач/.test(u) ? 'пач' : /^пакет/.test(u) ? 'пакет' : /^бут/.test(u) ? 'бут' : /^банк/.test(u) ? 'банк' : 'шт';
         title = part.replace(m[0], ' ');
       }
-      title = capitalize(title.replace(/(?<![а-яa-z])(пожалуйста|мне|надо|нужно)(?![а-яa-z])/g, ' ').replace(/[.,:;!?]+/g, ' ').replace(/\s+/g, ' ').trim());
+      title = capitalize(title.replace(/(?<![а-яa-z])(пожалуйста|мне|надо|нужно)(?![а-яa-z])/g, ' ').replace(/(\d),(\d)/g, '$1\u0001$2').replace(/[.,:;!?]+/g, ' ').replace(/\u0001/g, ',').replace(/\s+/g, ' ').trim());
       if (title) items.push({ title: title, qty: qty, unit: unit, price_byn: (items.length === 0 && money && rest.indexOf(' и ') === -1) ? money.kop / 100 : null });
     });
     if (!items.length) return null;
@@ -361,6 +408,8 @@
 
   /* ---------- Расход ---------- */
   var EXPENSE_VERB = /(?<![а-яa-z])(купил[аи]?|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|покупка|расход|потрачено|цена|стоило|вышло|обошлось)(?![а-яa-z])/;
+  /* Существительные-поводы для траты без глагола: «Такси 15 рублей» -> расход «Транспорт». */
+  var EXPENSE_NOUN = /(?<![а-яa-z])(такси|метро|автобус|маршрутк[а-я]*|бензин|заправк[а-я]*|парковк[а-я]*|кафе|ресторан|доставк[а-я]*|аптек[а-я]*|лекарств[а-я]*|кино|театр|концерт)(?![а-яa-z])/;
   var HAS_MONEY_WORD = /(руб|byn|коп|₽|(?:^|\s)р\.)/;
   function parseExpense(text, now) {
     var money = extractMoney(text);
@@ -373,7 +422,7 @@
     var cat = CORE.detectCategory(norm(text) + ' ' + title, store);
     return {
       type: 'expense', title: title, amount_byn: money ? money.kop / 100 : null, store: store || 'Другой', category: cat,
-      _source: 'local'
+      date: extractDate(text, now || new Date()), _source: 'local'
     };
   }
 
@@ -390,10 +439,10 @@
     var isRemind = /(?<![а-яa-z])напомн(?:и|ите|ишь|ить)?(?![а-яa-z])/.test(s);
     var rem = extractReminder(raw, now);
     if (isRemind || (rem.when && rem.explicitDay && rem.hasClock)) {
-      var when = rem.when || nextTenMinutes(now);
+      var when = rem.when || null;
       var title = cleanTaskTitle(stripStoreCores(stripReminderWords(raw), store));
       if (!title) title = 'Напоминание';
-      return { type: 'task', title: title, store: store || '', reminder_time: when.toISOString(), _source: 'local', _reminderDefault: !rem.when && isRemind };
+      return { type: 'task', title: title, store: store || '', reminder_time: when ? when.toISOString() : null, _source: 'local', _reminderDefault: !rem.when && isRemind };
     }
 
     // 2. Покупки (инфинитив «купить», «в покупки»)
@@ -403,10 +452,10 @@
       if (sh) return sh;
     }
 
-    // 3. Расход по явному глаголу («купил», «потратил», «заплатил»…) — даже если сумму не назвали
+    // 3. Расход по явному глаголу («купил», «потратил», «заплатил»…) или по сумме с поводом
     var money = extractMoney(raw);
     var expVerb = EXPENSE_VERB.test(s);
-    var expenseByContext = money && ((store && /(?<![а-яa-z])за(?![а-яa-z])/.test(s)) || /(?<![а-яa-z])за\s+\d/.test(s));
+    var expenseByContext = money && ((store && /(?<![а-яa-z])за(?![а-яa-z])/.test(s)) || /(?<![а-яa-z])за\s+\d/.test(s) || EXPENSE_NOUN.test(s));
     if (expVerb || expenseByContext) {
       var ex = parseExpense(raw, now);
       if (ex) return ex;
@@ -428,5 +477,5 @@
   }
 
   return { parseText: parseText, matchProduct: matchProduct, matchProductInfo: matchProductInfo, makeFoodItem: makeFoodItem, extractQuantity: extractQuantity,
-    resolveFoodItems: resolveFoodItems, itemPer100: itemPer100, hasRawMarker: hasRawMarker, stem: stem, extractReminder: extractReminder, extractMoney: extractMoney, norm: norm };
+    resolveFoodItems: resolveFoodItems, itemPer100: itemPer100, hasRawMarker: hasRawMarker, stem: stem, extractReminder: extractReminder, extractMoney: extractMoney, norm: norm, splitList: splitList };
 });

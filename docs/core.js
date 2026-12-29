@@ -186,6 +186,24 @@
   function sumExpenses(expenses, dayKey) {
     return (expenses || []).reduce(function (s, e) { return (!dayKey || dateKey(e.at) === dayKey) ? s + (e.amountKop || 0) : s; }, 0);
   }
+  /* Пересчёт КБЖУ и микронутриентов порции при изменении веса.
+   * Поля, которые пользователь не правил (edited не содержит ключ или значение не число),
+   * масштабируются пропорционально новому весу; явно введённые значения сохраняются как есть. */
+  function scalePortion(item, newGrams, edited) {
+    var src = item || {};
+    var g0 = num(src.grams, 100); if (!(g0 > 0)) g0 = 100;
+    var g = num(newGrams, g0); if (!(g > 0)) g = g0;
+    g = round(g, 0); if (!(g > 0)) g = g0;
+    var ratio = g / g0;
+    var ed = edited || {};
+    var out = Object.assign({}, src, { grams: g });
+    SUM_KEYS.forEach(function (k) {
+      var manual = ed[k] !== undefined && ed[k] !== null && ed[k] !== '' && isFinite(ed[k]) && ed[k] >= 0;
+      var val = manual ? Number(ed[k]) : num(src[k], 0) * ratio;
+      out[k] = round(Math.max(0, val), k === 'kcal' ? 0 : (k === 'p' || k === 'f' || k === 'c' ? 1 : 2));
+    });
+    return out;
+  }
   function dailyBudgetKop(profile, date) {
     var p = profile || {};
     var d = toKop(p.dailyBudget);
@@ -259,8 +277,15 @@
       weight_grams: numOrNull(raw.weight_grams),
       calories: numOrNull(raw.calories), protein: numOrNull(raw.protein), fat: numOrNull(raw.fat), carbs: numOrNull(raw.carbs),
       vitamins: {}, reminder_time: null, items: [], meal_type: str(raw.meal_type), confidence: numOrNull(raw.confidence),
-      has_ai_estimate: raw.has_ai_estimate === true
+      has_ai_estimate: raw.has_ai_estimate === true, date: null
     };
+    var rawDate = str(raw.date || raw.spent_at || raw.spentAt || '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      var dparts = rawDate.split('-').map(Number);
+      var dd = new Date(dparts[0], dparts[1] - 1, dparts[2]);
+      if (dd.getFullYear() === dparts[0] && dd.getMonth() === dparts[1] - 1 && dd.getDate() === dparts[2]) out.date = rawDate;
+    }
+    if (raw._reminderDefault === true) out._reminderDefault = true;
     if (out.amount_byn !== null && out.amount_byn < 0) out.amount_byn = null;
     if (out.amount_byn !== null && out.amount_byn > 1e7) out.amount_byn = null;
     if (out.weight_grams !== null) out.weight_grams = clamp(out.weight_grams, 0, 20000);
@@ -313,7 +338,7 @@
     MICRO_META: MICRO_META, ACTIVITY: ACTIVITY, GOALS: GOALS, DEFAULT_PROFILE: DEFAULT_PROFILE,
     clamp: clamp, round: round, num: num, toKop: toKop, kopToStr: kopToStr, fmtBYN: fmtBYN, kopToInput: kopToInput, fmtNum: fmtNum,
     dateKey: dateKey, monthKey: monthKey, daysInMonth: daysInMonth, addDays: addDays, timeHM: timeHM, fmtDateRu: fmtDateRu, fmtDateTimeRu: fmtDateTimeRu,
-    calcNutrition: calcNutrition, sumMeals: sumMeals, sumExpenses: sumExpenses, dailyBudgetKop: dailyBudgetKop, monthBudgetKop: monthBudgetKop,
+    calcNutrition: calcNutrition, sumMeals: sumMeals, sumExpenses: sumExpenses, scalePortion: scalePortion, dailyBudgetKop: dailyBudgetKop, monthBudgetKop: monthBudgetKop,
     monthStats: monthStats, detectCategory: detectCategory, findStore: findStore, normalizeParsed: normalizeParsed
   };
 });

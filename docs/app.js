@@ -15,7 +15,7 @@
     return {
       version: 1, profile: Object.assign({}, C.DEFAULT_PROFILE),
       tasks: [], shopping: [], meals: [], expenses: [], weights: [], priceHistory: [], myProducts: [],
-      settings: { backendUrl: 'http://localhost:8000', aiEnabled: true, apiToken: '' }
+      settings: { backendUrl: 'http://localhost:8000', aiEnabled: false, apiToken: '', lastExportAt: '' }
     };
   }
   function loadState() {
@@ -118,13 +118,45 @@
     });
   }
   function cap(s) { s = String(s || ''); return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
-  function toast(msg, kind, ms) {
+  function toast(msg, kind, ms, opts) {
     var box = $('#toasts'); if (!box) return;
     var el = document.createElement('div');
     el.className = 'toast' + (kind ? ' toast--' + kind : '');
-    el.textContent = msg;
+    el.setAttribute('role', kind === 'err' || kind === 'warn' ? 'alert' : 'status');
+    var txt = document.createElement('span'); txt.textContent = msg; el.appendChild(txt);
+    var timer = null;
+    var close = function () { if (timer) clearTimeout(timer); if (el.parentNode) el.parentNode.removeChild(el); };
+    if (opts && opts.label && typeof opts.fn === 'function') {
+      var btn = document.createElement('button'); btn.type = 'button'; btn.textContent = opts.label;
+      btn.addEventListener('click', function () { close(); try { opts.fn(); } catch (e) {} });
+      el.appendChild(btn);
+    }
     box.appendChild(el);
-    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, ms || 4200);
+    timer = setTimeout(close, ms || 4200);
+  }
+  function hasAnyData(s) {
+    s = s || state; if (!s) return false;
+    return !!(s.tasks.length || s.shopping.length || s.meals.length || s.expenses.length || s.weights.length);
+  }
+  function dataCounts(s) {
+    return 'дел ' + (s.tasks || []).length + ', покупок ' + (s.shopping || []).length + ', питания ' + (s.meals || []).length +
+      ', расходов ' + (s.expenses || []).length + ', веса ' + (s.weights || []).length + ', моих продуктов ' + (s.myProducts || []).length;
+  }
+  /* Удаление записи с возможностью вернуть её из тоста. */
+  function removeItemWithUndo(listName, id, message) {
+    var list = state[listName]; if (!Array.isArray(list)) return;
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].id === id) { idx = i; break; }
+    if (idx === -1) return;
+    var removed = list.splice(idx, 1)[0];
+    save(); renderAll();
+    var label = removed.title || removed.name || removed.note || 'запись';
+    toast(message + ': «' + label + '»', '', 7000, { label: 'Вернуть', fn: function () {
+      if (!Array.isArray(state[listName])) state[listName] = [];
+      var at = Math.min(idx, state[listName].length);
+      state[listName].splice(at, 0, removed);
+      save(); renderAll(); toast('Восстановлено', 'ok');
+    } });
   }
   function barHtml(pct, cls, small) {
     var w = Math.max(0, Math.min(100, pct || 0));
@@ -147,6 +179,17 @@
     var shopSum = state.shopping.reduce(function (a, x) { return a + (x.estKop || 0); }, 0);
 
     var html = '';
+    var lastExport = state.settings.lastExportAt ? new Date(state.settings.lastExportAt).getTime() : 0;
+    var backupDue = hasAnyData() && (!lastExport || (Date.now() - lastExport) > 14 * 24 * 60 * 60 * 1000);
+    if (!hasAnyData()) {
+      html += '<div class="dash-card dash-card--start"><div class="dash-title"><span>С чего начать</span><span>✨</span></div>';
+      html += '<div class="dash-sub">Пока пусто. Загрузите демо-данные, чтобы осмотреться, или сразу запишите первую фразу в умном вводе.</div>';
+      html += '<div class="btn-row"><button class="btn btn--sm" type="button" data-action="load-demo">Загрузить демо-данные</button><button class="btn btn--sm" type="button" data-action="goto" data-tab="settings">Настроить профиль</button></div></div>';
+    } else if (backupDue) {
+      html += '<div class="dash-card dash-card--start"><div class="dash-title"><span>Резервная копия</span><span>💾</span></div>';
+      html += '<div class="dash-sub">Данные хранятся только в этом браузере. Давно не делали экспорт — сохраните JSON-файл.</div>';
+      html += '<div class="btn-row"><button class="btn btn--sm" type="button" data-action="export-data">Экспорт JSON</button></div></div>';
+    }
     // 1. Бюджет
     html += '<div class="dash-card">';
     html += '<div class="dash-title"><span>Бюджет сегодня</span><span>💳</span></div>';
@@ -275,10 +318,7 @@
     t.done = !t.done; t.doneAt = t.done ? new Date().toISOString() : null;
     save(); renderAll();
   }
-  function delTask(id) {
-    state.tasks = state.tasks.filter(function (x) { return x.id !== id; });
-    save(); renderAll(); toast('Дело удалено');
-  }
+  function delTask(id) { removeItemWithUndo('tasks', id, 'Дело удалено'); }
   function saveWeight() {
     var el = $('#weight-input'), kg = parseFloat(String(el.value).replace(',', '.'));
     if (!isFinite(kg) || kg < 30 || kg > 300) { toast('Укажите вес от 30 до 300 кг', 'warn'); el.focus(); return; }
@@ -389,12 +429,10 @@
     toast('В список: ' + cap(title) + (estKop > 0 ? ' (~' + C.fmtBYN(estKop) + ')' : ''), 'ok');
     titleEl.focus();
   }
-  function delShopping(id) {
-    state.shopping = state.shopping.filter(function (x) { return x.id !== id; });
-    save(); renderAll();
-  }
+  function delShopping(id) { removeItemWithUndo('shopping', id, 'Убрано из списка'); }
   function openPurchase(id) {
     var it = state.shopping.filter(function (x) { return x.id === id; })[0]; if (!it) return;
+    lastModalFocus = document.activeElement;
     modalState = { type: 'purchase', id: id };
     var card = $('#modal-card');
     card.innerHTML = '<div class="modal-scroll">' +
@@ -418,17 +456,29 @@
     var priceStr = priceEl ? String(priceEl.value).trim() : '';
     var kop = priceStr === '' ? 0 : C.toKop(priceStr);
     if (priceStr !== '' && !(kop > 0)) { toast('Проверьте сумму: число больше нуля или оставьте поле пустым', 'warn'); if (priceEl) priceEl.focus(); return; }
+    var shopIdx = state.shopping.indexOf(it);
     state.shopping = state.shopping.filter(function (x) { return x.id !== it.id; });
+    var addedExpense = null;
     if (kop > 0) {
-      state.expenses.push({ id: uid(), amountKop: kop, store: store, category: 'Продукты', note: it.title, at: new Date().toISOString(), source: 'shopping' });
+      addedExpense = { id: uid(), amountKop: kop, store: store, category: 'Продукты', note: it.title, at: new Date().toISOString(), source: 'shopping' };
+      state.expenses.push(addedExpense);
       recordPrice(it.title, store, kop);
-      toast('Куплено: ' + it.title + ' · −' + C.fmtBYN(kop) + ' · расход записан', 'ok');
-    } else {
-      toast('Убрано из списка без расхода: ' + it.title, 'ok');
     }
     closeModal(); save(); renderAll();
+    var undo = function () {
+      if (addedExpense) state.expenses = state.expenses.filter(function (e) { return e.id !== addedExpense.id; });
+      if (state.shopping.indexOf(it) === -1) state.shopping.splice(Math.min(Math.max(shopIdx, 0), state.shopping.length), 0, it);
+      save(); renderAll(); toast('Действие отменено: «' + it.title + '» возвращён в список', 'ok');
+    };
+    if (kop > 0) toast('Куплено: ' + it.title + ' · −' + C.fmtBYN(kop) + ' · расход записан', 'ok', 7000, { label: 'Вернуть', fn: undo });
+    else toast('Убрано из списка без расхода: ' + it.title, 'ok', 7000, { label: 'Вернуть', fn: undo });
   }
-  function closeModal() { modalState = null; var m = $('#modal'); if (m) m.hidden = true; }
+  var lastModalFocus = null;
+  function closeModal() {
+    modalState = null; var m = $('#modal'); if (m) m.hidden = true;
+    if (lastModalFocus && lastModalFocus.focus && document.body.contains(lastModalFocus)) { try { lastModalFocus.focus(); } catch (e) {} }
+    lastModalFocus = null;
+  }
 
   /* ================= Питание ================= */
   function scaleProduct(p, grams) {
@@ -514,6 +564,12 @@
     if (!p) { toast('Продукт не найден в справочнике. Начните вводить название и выберите из подсказок.', 'warn', 5000); nameEl.focus(); return; }
     if (!(grams > 0) || grams > 20000) { toast('Укажите вес в граммах (1–20000)', 'warn'); gramsEl.focus(); return; }
     var saveMy = !saveEl || saveEl.checked;
+    // Нечёткое совпадение: «банановый торт» может подобраться к «Торт бисквитный».
+    // Не сохраняем чужой продукт в «Мои продукты» без явного согласия.
+    if (saveMy && PARSER.norm(p.name) !== PARSER.norm(typed)) {
+      var fuzzyOk = window.confirm('Вы ввели «' + typed + '», подобрано из справочника: «' + p.name + '».\n\nOK — записать и сохранить «' + p.name + '» в «Мои продукты».\nОтмена — записать «' + p.name + '» без сохранения.');
+      if (!fuzzyOk) { saveMy = false; }
+    }
     var prod = p, savedMy = false;
     if (saveMy) {
       var sp = upsertMyProduct(p.name, p.per100, [typed]);
@@ -527,7 +583,35 @@
     toast('Добавлено: ' + prod.name + ' ' + grams + ' г · ' + Math.round(item.kcal) + ' ккал' + (savedMy ? ' · сохранено в «Мои продукты»' : ''), 'ok');
     nameEl.focus();
   }
-  function delMeal(id) { state.meals = state.meals.filter(function (m) { return m.id !== id; }); save(); renderAll(); toast('Запись удалена'); }
+  function delMeal(id) { removeItemWithUndo('meals', id, 'Запись удалена'); }
+  /* Список «Моих продуктов» с возможностью удалить ошибочно сохранённый продукт. */
+  function renderMyProducts() {
+    var box = $('#my-products'); if (!box) return;
+    var list = state.myProducts || [];
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">Пока пусто. Продукты появятся здесь, если отметить «Сохранить в „Мои продукты“» или поправить КБЖУ записи в дневнике (нажмите на запись).</div>';
+      return;
+    }
+    box.innerHTML = '<div class="list">' + list.map(function (p) {
+      var per = p.per100 || {};
+      var piece = p.piece > 0 ? ' · 1 шт ≈ ' + C.fmtNum(p.piece, 1) + ' г' : '';
+      return '<div class="row"><div class="row-main"><div class="row-title">' + esc(p.name) + '</div>' +
+        '<div class="row-sub">На 100 г: ' + Math.round(C.num(per.kcal, 0)) + ' ккал · Б ' + C.fmtNum(C.num(per.p, 0), 1) + ' · Ж ' + C.fmtNum(C.num(per.f, 0), 1) + ' · У ' + C.fmtNum(C.num(per.c, 0), 1) + piece + '</div></div>' +
+        '<button class="x-btn" type="button" data-action="del-my-product" data-id="' + esc(p.id) + '" title="Удалить из «Моих продуктов»" aria-label="Удалить продукт ' + esc(p.name) + '">✕</button></div>';
+    }).join('') + '</div>';
+  }
+  function delMyProduct(id) {
+    state.myProducts = state.myProducts || [];
+    var idx = -1; for (var i = 0; i < state.myProducts.length; i++) if (state.myProducts[i] && state.myProducts[i].id === id) { idx = i; break; }
+    if (idx === -1) return;
+    var removed = state.myProducts.splice(idx, 1)[0];
+    save(); renderAll();
+    toast('Удалено из «Моих продуктов»: ' + removed.name, '', 7000, { label: 'Вернуть', fn: function () {
+      state.myProducts = state.myProducts || [];
+      state.myProducts.splice(Math.min(idx, state.myProducts.length), 0, removed);
+      save(); renderAll();
+    } });
+  }
 
   /* Редактирование записи дневника: КБЖУ за порцию (например, с этикетки).
    * Изменённые значения пересчитываются на 100 г и сохраняются в «Мои продукты»,
@@ -536,16 +620,17 @@
     var m = state.meals.filter(function (x) { return x.id === id; })[0]; if (!m) return;
     var items = m.items || [];
     if (!items.length) { toast('В записи нет продуктов для редактирования', 'warn'); return; }
-    modalState = { type: 'meal-edit', id: id };
+    lastModalFocus = document.activeElement;
+    modalState = { type: 'meal-edit', id: id, orig: items.map(function (it) { return Object.assign({}, it); }) };
     var h = '<div class="modal-scroll">' +
       '<h3 id="modal-title">Изменить КБЖУ</h3>' +
       '<p class="muted">' + esc(m.title || '') + ' · ' + esc(C.timeHM(m.at)) + ' · ' + esc(m.mealType || '') + '</p>' +
-      '<p class="note" style="margin-top:8px">Впишите значения за порцию (например, с этикетки) или измените вес. Для штучных продуктов можно указать вес одной штуки — он сохранится в «Мои продукты» и будет использоваться при разборе фраз вида «2 хлебца». После сохранения КБЖУ на 100 г попадут в «Мои продукты» и будут использоваться в следующий раз.</p>' +
+      '<p class="note" style="margin-top:8px">Впишите значения за порцию (например, с этикетки) или измените вес — КБЖУ пересчитаются автоматически. Если поправить КБЖУ вручную, это значение останется как есть. Для штучных продуктов можно указать вес одной штуки — он сохранится в «Мои продукты». После сохранения КБЖУ на 100 г попадут в «Мои продукты» и будут использоваться в следующий раз.</p>' +
       '<div id="meal-edit-list">';
     items.forEach(function (it, idx) {
       var prod = findProductFor(it);
       var pieceVal = prod && prod.piece > 0 ? esc(C.round(prod.piece, 1)) : '';
-      h += '<div class="meal-edit-item" data-idx="' + idx + '">' +
+      h += '<div class="meal-edit-item" data-idx="' + idx + '" data-old-grams="' + esc(C.round(C.num(it.grams, 100), 0)) + '">' +
         '<div class="meal-edit-head"><b>' + esc(it.name) + '</b>' + sourceBadge(itemSource(it, m)) + '</div>' +
         '<div class="form-grid meal-edit-grid">' +
         '<label>Вес, г<input type="number" min="1" max="20000" step="1" inputmode="numeric" data-me="grams" value="' + esc(C.round(C.num(it.grams, 100), 0)) + '"></label>' +
@@ -559,7 +644,32 @@
     h += '</div></div><div class="modal-actions"><button class="btn" type="button" data-action="modal-close">Отмена</button><button class="primary-btn" type="button" data-action="meal-edit-save">Сохранить</button></div>';
     var card = $('#modal-card'); card.innerHTML = h;
     $('#modal').hidden = false;
-    var first = card.querySelector('[data-me="kcal"]'); if (first) { first.focus(); first.select(); }
+    var first = card.querySelector('[data-me="grams"]'); if (first) { first.focus(); first.select(); }
+  }
+  /* Живой пересчёт КБЖУ при изменении веса в модалке: поля, которые пользователь
+   * не правил вручную, пересчитываются пропорционально новому весу. */
+  function onMealEditInput(e) {
+    if (!modalState || modalState.type !== 'meal-edit' || !e.target || !e.target.getAttribute) return;
+    var field = e.target.getAttribute('data-me'); if (!field) return;
+    var box = e.target.closest ? e.target.closest('.meal-edit-item') : null; if (!box) return;
+    if (!box._edited) box._edited = {};
+    if (field === 'kcal' || field === 'p' || field === 'f' || field === 'c') {
+      var raw = String(e.target.value).trim();
+      var v = parseFloat(raw.replace(',', '.'));
+      if (raw !== '' && isFinite(v) && v >= 0) box._edited[field] = v; else delete box._edited[field];
+      return;
+    }
+    if (field !== 'grams') return;
+    var idx = Number(box.getAttribute('data-idx'));
+    var orig = modalState.orig && modalState.orig[idx]; if (!orig) return;
+    var newGrams = parseFloat(String(e.target.value).trim().replace(',', '.'));
+    if (!(newGrams > 0) || newGrams > 20000) return;
+    var scaled = C.scalePortion(orig, newGrams, box._edited);
+    ['kcal', 'p', 'f', 'c'].forEach(function (k) {
+      if (box._edited[k] !== undefined) return;
+      var el = box.querySelector('[data-me="' + k + '"]'); if (!el) return;
+      el.value = C.round(C.num(scaled[k], 0), k === 'kcal' ? 0 : 1);
+    });
   }
   function confirmMealEdit() {
     if (!modalState || modalState.type !== 'meal-edit') return;
@@ -571,29 +681,31 @@
     Array.prototype.forEach.call(rows, function (box) {
       var idx = Number(box.getAttribute('data-idx'));
       var it = (m.items || [])[idx]; if (!it) return;
+      var orig = (modalState.orig && modalState.orig[idx]) || it;
       var read = function (f) {
         var el = box.querySelector('[data-me="' + f + '"]');
         if (!el) return NaN;
         var s = String(el.value).trim().replace(',', '.');
         return s === '' ? NaN : parseFloat(s);
       };
-      var oldGrams = C.num(it.grams, 100) || 100;
-      var before = PARSER.itemPer100(it);
+      var oldGrams = C.num(orig.grams, 100) || 100;
+      var before = PARSER.itemPer100(orig);
       var grams = read('grams');
       if (!(grams > 0) || grams > 20000) grams = oldGrams;
       grams = C.round(grams, 0);
-      var kcal = read('kcal'), p = read('p'), f = read('f'), c = read('c');
+      // Поля, которые пользователь изменил вручную (отличаются от пересчитанных по весу),
+      // сохраняются как есть; остальные КБЖУ и микронутриенты масштабируются через C.scalePortion.
+      var auto = C.scalePortion(orig, grams, null);
+      var manuallyEdited = {};
+      ['kcal', 'p', 'f', 'c'].forEach(function (k) {
+        var v = read(k);
+        if (!isFinite(v) || v < 0) return;
+        var expected = C.num(auto[k], 0);
+        if (Math.abs(v - expected) > (k === 'kcal' ? 0.51 : 0.11)) manuallyEdited[k] = v;
+      });
+      var updated = C.scalePortion(orig, grams, manuallyEdited);
       it.grams = grams;
-      it.kcal = C.round(isFinite(kcal) && kcal >= 0 ? kcal : C.num(it.kcal, 0), 0);
-      it.p = C.round(isFinite(p) && p >= 0 ? p : C.num(it.p, 0), 1);
-      it.f = C.round(isFinite(f) && f >= 0 ? f : C.num(it.f, 0), 1);
-      it.c = C.round(isFinite(c) && c >= 0 ? c : C.num(it.c, 0), 1);
-      if (grams !== oldGrams) {
-        var ratio = grams / oldGrams;
-        C.SUM_KEYS.forEach(function (k) {
-          if (['kcal', 'p', 'f', 'c'].indexOf(k) === -1) it[k] = C.round(C.num(it[k], 0) * ratio, 2);
-        });
-      }
+      C.SUM_KEYS.forEach(function (k) { it[k] = C.round(C.num(updated[k], 0), k === 'kcal' ? 0 : 2); });
       var after = PARSER.itemPer100(it);
       var differs = C.SUM_KEYS.some(function (k) { return Math.abs(C.num(before[k], 0) - C.num(after[k], 0)) > 0.005; });
       var pieceVal = read('piece');
@@ -667,16 +779,23 @@
   }
   function addExpenseFromForm(e) {
     e.preventDefault();
-    var amtEl = $('#exp-amount'), titleEl = $('#exp-title'), catEl = $('#exp-category'), storeEl = $('#exp-store');
+    var amtEl = $('#exp-amount'), titleEl = $('#exp-title'), catEl = $('#exp-category'), storeEl = $('#exp-store'), dateEl = $('#exp-date');
     var kop = C.toKop(amtEl.value);
     if (!(kop > 0)) { toast('Укажите сумму расхода больше нуля', 'warn'); amtEl.focus(); return; }
     var title = titleEl.value.trim(), cat = catEl.value, store = storeEl.value;
-    state.expenses.push({ id: uid(), amountKop: kop, store: store, category: cat, note: title || cat, at: new Date().toISOString(), source: 'manual' });
+    var atIso = new Date().toISOString();
+    var dVal = dateEl ? String(dateEl.value || '') : '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dVal) && dVal !== todayKey()) {
+      var dp = dVal.split('-').map(Number), now = new Date();
+      var d = new Date(dp[0], dp[1] - 1, dp[2], now.getHours(), now.getMinutes(), now.getSeconds());
+      if (!isNaN(d.getTime()) && d.getFullYear() === dp[0] && d.getMonth() === dp[1] - 1 && d.getDate() === dp[2]) atIso = d.toISOString();
+    }
+    state.expenses.push({ id: uid(), amountKop: kop, store: store, category: cat, note: title || cat, at: atIso, source: 'manual' });
     if (title) recordPrice(title, store, kop);
-    amtEl.value = ''; titleEl.value = '';
-    save(); renderAll(); toast('Расход ' + C.fmtBYN(kop) + ' записан', 'ok');
+    amtEl.value = ''; titleEl.value = ''; if (dateEl) dateEl.value = '';
+    save(); renderAll(); toast('Расход ' + C.fmtBYN(kop) + ' записан' + (dVal && dVal !== todayKey() ? ' за ' + C.fmtDateRu(atIso) : ''), 'ok');
   }
-  function delExpense(id) { state.expenses = state.expenses.filter(function (e) { return e.id !== id; }); save(); renderAll(); toast('Расход удалён'); }
+  function delExpense(id) { removeItemWithUndo('expenses', id, 'Расход удалён'); }
 
   /* ================= Настройки ================= */
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
@@ -745,13 +864,38 @@
   }
 
   /* ================= Данные: экспорт, импорт, демо, сброс ================= */
+  var BACKUP_KEY = 'smartlife_by_backup';
+  function stateForExport() {
+    // Токен API в файл не попадает: экспорт можно безопасно пересылать и хранить в облаке
+    var copy = JSON.parse(JSON.stringify(state));
+    if (copy && copy.settings) { copy.settings.apiToken = ''; }
+    return copy;
+  }
   function exportData() {
-    var payload = { app: 'smartlife-by', version: 1, exportedAt: new Date().toISOString(), state: state };
+    var payload = { app: 'smartlife-by', version: 1, exportedAt: new Date().toISOString(), state: stateForExport() };
     var blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'smartlife-by-' + todayKey() + '.json';
     document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 800);
-    toast('Файл экспорта скачан: smartlife-by-' + todayKey() + '.json', 'ok');
+    state.settings.lastExportAt = new Date().toISOString();
+    save(); renderDashboard();
+    toast('Файл экспорта скачан: smartlife-by-' + todayKey() + '.json (токен API не включён)', 'ok', 5500);
+  }
+  function saveBackup(reason) {
+    try { localStorage.setItem(BACKUP_KEY, JSON.stringify({ savedAt: new Date().toISOString(), reason: reason || '', state: state })); return true; }
+    catch (e) { return false; }
+  }
+  function restoreBackup() {
+    var raw = null;
+    try { raw = localStorage.getItem(BACKUP_KEY); } catch (e) { raw = null; }
+    if (!raw) { toast('Резервная копия пока не создавалась: она сохраняется автоматически перед импортом и удалением данных', 'warn', 5500); return; }
+    try {
+      var b = JSON.parse(raw), s = b && b.state ? b.state : b;
+      if (!window.confirm('Восстановить данные из резервной копии' + (b && b.savedAt ? ' от ' + C.fmtDateTimeRu(b.savedAt) : '') + '?\n\nТекущие данные будут заменены.')) return;
+      state = sanitizeLoaded(s); pending = null;
+      save(); fillSettingsForm(); renderPreview(); renderAll(); refreshAiStatus();
+      toast('Данные восстановлены из резервной копии', 'ok');
+    } catch (e) { toast('Не удалось восстановить резервную копию', 'err'); }
   }
   function sanitizeLoaded(s) {
     if (!s || typeof s !== 'object') throw new Error('bad');
@@ -773,10 +917,19 @@
       try {
         var parsed = JSON.parse(String(reader.result));
         var s = parsed && parsed.state ? parsed.state : parsed;
-        state = sanitizeLoaded(s);
+        var next = sanitizeLoaded(s);
+        // Импорт заменяет состояние целиком: сначала показываем, что придёт и что было,
+        // и сохраняем резервную копию текущих данных.
+        if (hasAnyData(state)) {
+          var ok = window.confirm('Импорт заменит текущие данные.\n\nСейчас: ' + dataCounts(state) +
+            '.\nВ файле: ' + dataCounts(next) + '.\n\nПродолжить? Перед заменой текущие данные сохранятся в резервную копию (её можно вернуть кнопкой «Восстановить копию»).');
+          if (!ok) return;
+        }
+        if (!saveBackup('перед импортом')) toast('Не удалось сохранить резервную копию (хранилище переполнено) — импорт продолжен', 'warn', 5000);
+        state = next;
         pending = null;
         save(); fillSettingsForm(); renderPreview(); renderAll(); refreshAiStatus();
-        toast('Импорт готов: дел ' + state.tasks.length + ', покупок ' + state.shopping.length + ', питания ' + state.meals.length + ', расходов ' + state.expenses.length + ', моих продуктов ' + (state.myProducts || []).length, 'ok', 6000);
+        toast('Импорт готов: ' + dataCounts(state), 'ok', 6000);
       } catch (e) {
         toast('Не удалось прочитать файл: это не экспорт SmartLife BY', 'err', 5500);
       } finally {
@@ -787,10 +940,16 @@
     reader.readAsText(file);
   }
   function resetAll() {
-    if (!window.confirm('Удалить ВСЕ данные без возможности восстановления?\n\nДела, покупки, дневник питания, расходы, вес и настройки будут стёрты. Сначала можно сделать экспорт JSON.')) return;
+    if (!hasAnyData(state)) { toast('Данных для удаления нет', ''); return; }
+    if (!window.confirm('Удалить ВСЕ данные?\n\nДела, покупки, дневник питания, расходы, вес и настройки будут стёрты. Перед удалением сохраним резервную копию — её можно вернуть кнопкой «Восстановить копию» или выгрузить JSON.')) return;
+    var prev = state;
+    saveBackup('перед удалением');
     state = freshState(); pending = null; save();
     fillSettingsForm(); renderPreview(); renderAll(); refreshAiStatus();
-    toast('Все данные удалены', 'ok');
+    toast('Все данные удалены · резервная копия сохранена', '', 8000, { label: 'Вернуть', fn: function () {
+      state = prev; pending = null; save(); fillSettingsForm(); renderPreview(); renderAll(); refreshAiStatus();
+      toast('Данные восстановлены', 'ok');
+    } });
   }
   function loadDemo() {
     var hasData = state.tasks.length || state.shopping.length || state.meals.length || state.expenses.length;
@@ -951,6 +1110,7 @@
       h += '<div><span>Напоминание</span><span>' + (d.reminder_time ? esc(C.fmtDateTimeRu(d.reminder_time)) : 'без времени') + '</span></div>';
       if (d.store) h += '<div><span>Магазин</span><span>' + esc(d.store) + '</span></div>';
       h += '</div>';
+      if (d._reminderDefault) h += '<div class="preview-warn">Время напоминания не распознано — выберите дату и время выше, иначе дело запишется без напоминания.</div>';
       if (d.reminder_time && new Date(d.reminder_time).getTime() <= Date.now()) h += '<div class="preview-warn">Указанное время уже прошло — напоминание сработает сразу после подтверждения. Поправьте время, если нужно.</div>';
     } else if (d.type === 'expense') {
       h += '<div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-top:8px">';
@@ -958,6 +1118,7 @@
       h += '<label>На что<input type="text" maxlength="100" data-pfield="title" value="' + esc(d.title) + '" placeholder="например, молоко"></label>';
       h += '<label>Категория<select data-pfield="category">' + C.EXPENSE_CATEGORIES.map(function (c) { return '<option' + (c === d.category ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select></label>';
       h += '<label>Магазин / место<select data-pfield="store">' + storeOptions(d.store || 'Другой', false) + '</select></label>';
+      h += '<label>Дата<input type="date" data-pfield="date" value="' + esc(d.date || (d._dateSet ? '' : todayKey())) + '"></label>';
       h += '</div>';
       if (d.amount_byn == null) h += '<div class="preview-warn">Сумма не распознана — впишите её в поле «Сумма», иначе расход не запишется.</div>';
     } else if (d.type === 'shopping') {
@@ -1011,18 +1172,28 @@
     else if (f === 'category') d.category = v;
     else if (f === 'store') d.store = v;
     else if (f === 'meal_type') d.meal_type = v;
+    else if (f === 'date') { d.date = /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : null; d._dateSet = true; }
     else if (f === 'reminder') {
       if (v) { var dd = new Date(v); d.reminder_time = isNaN(dd.getTime()) ? null : dd.toISOString(); } else d.reminder_time = null;
+      d._reminderDefault = false;
       if (e.type === 'change') renderPreview();
     }
   }
   function previewDelItem(idx) {
     if (!pending) return;
     var d = pending.data, its = d.items || [];
-    if (!its[idx]) return;
+    var removed = its[idx]; if (!removed) return;
     its.splice(idx, 1); d.items = its;
     if (d.type === 'food') d.title = its.map(function (i) { return i.name; }).join(', ');
     renderPreview();
+    var name = removed.name || removed.title || 'позиция';
+    toast('Убрано из черновика: ' + name, '', 7000, { label: 'Вернуть', fn: function () {
+      if (!pending || pending.data !== d) return;
+      var list = d.items || its;
+      list.splice(Math.min(idx, list.length), 0, removed); d.items = list;
+      if (d.type === 'food') d.title = list.map(function (i) { return i.name; }).join(', ');
+      renderPreview();
+    } });
   }
   function cancelPreview() {
     pending = null; renderPreview();
@@ -1104,7 +1275,14 @@
       var store = d.store ? (C.STORES.indexOf(d.store) !== -1 ? d.store : (C.findStore(d.store) || 'Другой')) : 'Другой';
       var etitle = String(d.title || '').trim().slice(0, 100) || 'Расход';
       var cat = d.category && C.EXPENSE_CATEGORIES.indexOf(d.category) !== -1 ? d.category : C.detectCategory(etitle, store);
-      state.expenses.push({ id: uid(), amountKop: kop, store: store, category: cat, note: etitle, at: nowIso, source: tag });
+      // Дата расхода: «вчера»/«позавчера» из фразы или выбранная в предпросмотре; время — текущее
+      var atIso = nowIso, expDate = null;
+      if (d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date)) {
+        var dp = d.date.split('-').map(Number);
+        var expD = new Date(dp[0], dp[1] - 1, dp[2], now.getHours(), now.getMinutes(), now.getSeconds());
+        if (!isNaN(expD.getTime()) && dp[0] === expD.getFullYear() && dp[1] === expD.getMonth() + 1 && dp[2] === expD.getDate()) { atIso = expD.toISOString(); expDate = d.date; }
+      }
+      state.expenses.push({ id: uid(), amountKop: kop, store: store, category: cat, note: etitle, at: atIso, source: tag });
       recordPrice(etitle, store, kop);
       var pk = priceKey(etitle), removed = null;
       if (pk && pk.length >= 3) {
@@ -1116,7 +1294,7 @@
           }
         }
       }
-      return { ok: true, tab: 'finance', message: 'Расход ' + C.fmtBYN(kop) + ' · ' + cat + ' · ' + store + (removed ? ' · убрано из списка покупок: ' + removed.title : '') };
+      return { ok: true, tab: 'finance', message: 'Расход ' + C.fmtBYN(kop) + ' · ' + cat + ' · ' + store + (expDate && expDate !== todayKey() ? ' · за ' + C.fmtDateRu(atIso) : '') + (removed ? ' · убрано из списка покупок: ' + removed.title : '') };
     }
     if (d.type === 'shopping') {
       var items = (d.items || []).filter(function (x) { return x && (x.title || x.name); });
@@ -1198,7 +1376,7 @@
     el.textContent = 'в браузере: дел ' + state.tasks.length + ' · покупок ' + state.shopping.length + ' · приёмов пищи ' + state.meals.length + ' · расходов ' + state.expenses.length;
   }
   function renderAll() {
-    renderDashboard(); renderToday(); renderShopping(); renderFood(); renderFinance(); renderProductDatalist(); updateStorageInfo();
+    renderDashboard(); renderToday(); renderShopping(); renderFood(); renderFinance(); renderProductDatalist(); renderMyProducts(); updateStorageInfo();
   }
   function buildStaticOptions() {
     var act = $('#pf-activity'); if (act) act.innerHTML = C.ACTIVITY.map(function (a) { return '<option value="' + a.value + '">' + esc(a.label) + '</option>'; }).join('');
@@ -1241,11 +1419,12 @@
 
   /* ================= Мост в Telegram-бот и экспорт в календарь ================= */
   /* Кнопка «📤 В бот» видна только внутри Telegram (когда приложение открыто
-   * через web_app-кнопку бота): тогда доступен Telegram.WebApp.sendData. */
+   * через web_app-кнопку reply-клавиатуры бота): тогда Telegram передаёт initData
+   * и разрешает Telegram.WebApp.sendData. Скрипт Telegram грузим только внутри
+   * Telegram — обычным пользователям он не нужен и не тормозит загрузку. */
   function tgWebApp() {
     try {
       var tg = window.Telegram && window.Telegram.WebApp;
-      // initData непустой только если приложение открыто внутри Telegram
       if (tg && typeof tg.sendData === 'function' && tg.initData) return tg;
     } catch (e) {}
     return null;
@@ -1253,6 +1432,28 @@
   function updateToBotBtn() {
     var b = $('#btn-to-bot'); if (!b) return;
     b.hidden = !tgWebApp();
+  }
+  function initTelegram() {
+    var inside = false;
+    try {
+      inside = /(?:^|[#?&])tgWebApp/i.test(location.hash + location.search) || /Telegram/i.test(navigator.userAgent || '');
+    } catch (e) { inside = false; }
+    if (!inside) return;
+    var onReady = function () {
+      try {
+        var tg = window.Telegram && window.Telegram.WebApp;
+        if (tg) { if (typeof tg.ready === 'function') tg.ready(); if (typeof tg.expand === 'function') tg.expand(); }
+      } catch (e) {}
+      updateToBotBtn();
+      if (pending) renderPreview();
+    };
+    if (window.Telegram && window.Telegram.WebApp) { onReady(); return; }
+    var s = document.createElement('script');
+    s.src = 'https://telegram.org/js/telegram-web-app.js';
+    s.async = true;
+    s.onload = onReady;
+    s.onerror = function () { updateToBotBtn(); };
+    document.head.appendChild(s);
   }
   function sendToBot() {
     var tg = tgWebApp();
@@ -1291,8 +1492,8 @@
     if (!tasks.length) { toast('Нет активных дел с напоминаниями для экспорта', 'warn'); return; }
     var lines = [
       'BEGIN:VCALENDAR', 'VERSION:2.0',
-      'PRODID:-//SmartLife BY//Umyy den//RU', 'CALSCALE:GREGORIAN',
-      'X-WR-CALNAME:Umyy den'
+      'PRODID:-//SmartLife BY//Умный день//RU', 'CALSCALE:GREGORIAN',
+      'X-WR-CALNAME:Умный день'
     ];
     tasks.forEach(function (t) {
       var at = new Date(t.reminderAt);
@@ -1496,7 +1697,21 @@
     Array.prototype.forEach.call(document.querySelectorAll('.chip[data-example]'), function (ch) {
       ch.addEventListener('click', function () { var inp = $('#smart-input'); if (!inp) return; inp.value = ch.getAttribute('data-example') || ''; inp.focus(); });
     });
-    var prev = $('#preview'); if (prev) { prev.addEventListener('input', onPreviewEdit); prev.addEventListener('change', onPreviewEdit); }
+    var prev = $('#preview');
+    if (prev) {
+      prev.addEventListener('input', onPreviewEdit);
+      prev.addEventListener('change', onPreviewEdit);
+      // Enter в поле черновика = подтвердить запись (если черновик готов к записи)
+      prev.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter' || !pending) return;
+        var t = e.target;
+        if (!t || !t.getAttribute || !t.getAttribute('data-pfield')) return;
+        if (t.tagName === 'SELECT' || t.tagName === 'BUTTON') return;
+        e.preventDefault();
+        var btn = prev.querySelector('[data-action="preview-confirm"]');
+        if (btn && !btn.disabled) confirmPreview();
+      });
+    }
     var tabs = $('#tabs'); if (tabs) tabs.addEventListener('click', function (e) {
       var b = e.target.closest ? e.target.closest('.tab') : null;
       if (b && b.getAttribute('data-tab')) { switchTab(b.getAttribute('data-tab')); }
@@ -1511,6 +1726,7 @@
       else if (a === 'del-meal') delMeal(id);
       else if (a === 'edit-meal') openMealEdit(id);
       else if (a === 'del-expense') delExpense(id);
+      else if (a === 'del-my-product') delMyProduct(id);
       else if (a === 'modal-close') closeModal();
       else if (a === 'modal-confirm') confirmPurchase();
       else if (a === 'meal-edit-save') confirmMealEdit();
@@ -1518,6 +1734,8 @@
       else if (a === 'preview-confirm') confirmPreview();
       else if (a === 'preview-cancel') cancelPreview();
       else if (a === 'preview-del-item') previewDelItem(Number(el.getAttribute('data-idx')));
+      else if (a === 'load-demo') loadDemo();
+      else if (a === 'export-data') exportData();
     });
     var taskForm = $('#task-form'); if (taskForm) taskForm.addEventListener('submit', addTaskFromForm);
     var shopForm = $('#shop-form'); if (shopForm) shopForm.addEventListener('submit', addShoppingFromForm);
@@ -1538,11 +1756,33 @@
     var imp = $('#import-file'); if (imp) imp.addEventListener('change', function () { if (imp.files && imp.files[0]) importData(imp.files[0]); });
     var dm = $('#btn-demo'); if (dm) dm.addEventListener('click', loadDemo);
     var rs = $('#btn-reset'); if (rs) rs.addEventListener('click', resetAll);
-    var modal = $('#modal'); if (modal) modal.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && e.target && e.target.id === 'm-price') { e.preventDefault(); confirmPurchase(); }
-      else if (e.key === 'Enter' && modalState && modalState.type === 'meal-edit') { e.preventDefault(); confirmMealEdit(); }
-      else if (e.key === 'Escape') closeModal();
-    });
+    var rb = $('#btn-restore-backup'); if (rb) rb.addEventListener('click', restoreBackup);
+    var modal = $('#modal');
+    if (modal) {
+      modal.addEventListener('input', function (e) {
+        if (modalState && modalState.type === 'meal-edit') onMealEditInput(e);
+      });
+      modal.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') { closeModal(); return; }
+        if (e.key === 'Tab') {
+          // Фокус не выходит из модалки
+          var card = $('#modal-card'); if (!card) return;
+          var f = Array.prototype.slice.call(card.querySelectorAll('button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])')).filter(function (el) {
+            return !el.disabled && el.tabIndex !== -1 && el.offsetParent !== null;
+          });
+          if (!f.length) return;
+          var first = f[0], last = f[f.length - 1];
+          if (e.shiftKey && (document.activeElement === first || !card.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+          else if (!e.shiftKey && (document.activeElement === last || !card.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+          return;
+        }
+        if (e.key !== 'Enter') return;
+        var t = e.target;
+        if (!t || t.tagName !== 'INPUT') return; // кнопки/селекты работают сами
+        if (modalState && modalState.type === 'purchase') { e.preventDefault(); confirmPurchase(); }
+        else if (modalState && modalState.type === 'meal-edit') { e.preventDefault(); confirmMealEdit(); }
+      });
+    }
     document.addEventListener('keydown', function (e) {
       var m = $('#modal'), p = $('#preview');
       if (e.key === 'Escape' && p && !p.hidden && (!m || m.hidden) && !(e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName))) cancelPreview();
@@ -1565,6 +1805,7 @@
     renderPreview();
     updateNotifyBtn();
     updateToBotBtn();
+    initTelegram();
     refreshAiStatus();
     tickReminders();
     setInterval(tickReminders, 15000);

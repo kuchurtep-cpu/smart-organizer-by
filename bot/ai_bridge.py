@@ -81,7 +81,7 @@ def _merge(local: dict[str, Any], ai: dict[str, Any]) -> dict[str, Any]:
     for key in ("source", "model"):
         if ai.get(key):
             out[key] = ai[key]
-    for key in ("type", "title", "amount_byn", "store", "category", "weight_grams",
+    for key in ("type", "title", "amount_byn", "store", "category", "date", "weight_grams",
                 "calories", "protein", "fat", "carbs", "reminder_time", "meal_type", "confidence"):
         if ai.get(key) not in (None, "", []):
             out[key] = ai[key]
