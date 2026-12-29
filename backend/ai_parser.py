@@ -41,6 +41,9 @@ def get_settings() -> dict[str, Any]:
         "api_key": os.getenv("AI_API_KEY", "lm-studio"),
         "model": os.getenv("AI_MODEL", "").strip(),
         "timeout": float(os.getenv("AI_TIMEOUT_SECONDS", "45")),
+        # reasoning-модели (GLM и т.п.) «думают» перед ответом и могут не укладываться
+        # в таймаут; AI_DISABLE_THINKING=1 отключает режим размышления через extra_body.
+        "disable_thinking": os.getenv("AI_DISABLE_THINKING", "").strip().lower() in ("1", "true", "yes"),
     }
 
 
@@ -223,15 +226,16 @@ async def parse_with_ai(text: str, now_iso: str | None = None, context: str | No
         {"role": "user", "content": build_user_message(text, now_iso, context)},
     ]
     try:
+        extra = {"extra_body": {"thinking": {"type": "disabled"}}} if s["disable_thinking"] else {}
         try:
             completion = await client.chat.completions.create(
                 model=s["model"], messages=messages, temperature=0, max_tokens=3000,
-                response_format={"type": "json_object"},
+                response_format={"type": "json_object"}, **extra,
             )
         except BadRequestError:
             # часть локальных моделей/серверов не поддерживает response_format
             completion = await client.chat.completions.create(
-                model=s["model"], messages=messages, temperature=0, max_tokens=3000,
+                model=s["model"], messages=messages, temperature=0, max_tokens=3000, **extra,
             )
     except Exception as exc:  # сетевые ошибки, таймауты, 401/429/5xx провайдера
         raise AIUpstreamError(f"Провайдер ИИ недоступен: {type(exc).__name__}: {str(exc)[:200]}") from exc
