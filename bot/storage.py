@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -204,6 +205,12 @@ class Storage:
                     await self.db.execute(f"ALTER TABLE {table} ADD COLUMN {spec}")
             if "uid" in have or "uid TEXT" in adds:
                 # Backfill: существующим записям нужен стабильный глобальный id.
+                # У legacy-дел из sendData uid совпадает с web_id (как у upsert_web_task).
+                if table == "tasks":  # колонка web_id добавлена выше, если её не было
+                    await self.db.execute(
+                        "UPDATE tasks SET uid = web_id"
+                        " WHERE (uid IS NULL OR uid='') AND web_id IS NOT NULL AND web_id<>''"
+                    )
                 await self.db.execute(
                     f"UPDATE {table} SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL OR uid=''"
                 )
@@ -287,17 +294,15 @@ class Storage:
 
     async def add_task(self, user_id: int, title: str, remind_at: str | None, now_iso: str,
                        source: str = "bot", web_id: str | None = None) -> int:
-        import uuid
         uid = web_id or uuid.uuid4().hex
+        rev = await self.bump_rev(user_id)
         cur = await self.db.execute(
-            "INSERT INTO tasks(user_id, title, remind_at, created_at, source, web_id, uid) VALUES(?,?,?,?,?,?,?)",
-            (user_id, title, remind_at, now_iso, source, web_id, uid),
+            "INSERT INTO tasks(user_id, title, remind_at, created_at, source, web_id, uid, updated_at, rev)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
+            (user_id, title, remind_at, now_iso, source, web_id, uid, now_iso, rev),
         )
         await self.db.commit()
-        rev = await self.bump_rev(user_id)
-        await self.db.execute("UPDATE tasks SET updated_at=?, rev=? WHERE id=?", (now_iso, rev, cur.lastrowid))
-        await self.db.commit()
-        return cur.lastrowid
+        return int(cur.lastrowid)
 
     async def upsert_web_task(self, user_id: int, web_id: str, title: str,
                               remind_at: str | None, now_iso: str) -> dict[str, Any]:
@@ -307,13 +312,12 @@ class Storage:
         ) as cur:
             row = await cur.fetchone()
         if row is None:
-            cur = await self.db.execute(
-                "INSERT INTO tasks(user_id, title, remind_at, created_at, source, web_id, uid)"
-                " VALUES(?,?,?,?, 'web', ?, ?)",
-                (user_id, title, remind_at, now_iso, web_id, web_id),
-            )
             rev = await self.bump_rev(user_id)
-            await self.db.execute("UPDATE tasks SET updated_at=?, rev=? WHERE id=?", (now_iso, rev, cur.lastrowid))
+            cur = await self.db.execute(
+                "INSERT INTO tasks(user_id, title, remind_at, created_at, source, web_id, uid, updated_at, rev)"
+                " VALUES(?,?,?,?, 'web', ?, ?, ?, ?)",
+                (user_id, title, remind_at, now_iso, web_id, web_id, now_iso, rev),
+            )
             await self.db.commit()
             return {
                 "id": int(cur.lastrowid), "created": True, "changed": True,
@@ -345,7 +349,8 @@ class Storage:
         ) as cur:
             return await cur.fetchall()
 
-    async def complete_web_tasks_except(self, user_id: int, keep_web_ids: list[str]) -> list[aiosqlite.Row]:
+    async def complete_web_tasks_except(self, user_id: int, keep_web_ids: list[str],
+                                        now_iso: str | None = None) -> list[aiosqlite.Row]:
         """Закрывает дела из веба, которых больше нет в актуальном списке приложения."""
         keep = set(keep_web_ids)
         async with self.db.execute(
@@ -354,9 +359,13 @@ class Storage:
         ) as cur:
             rows = await cur.fetchall()
         closed = [r for r in rows if r["web_id"] not in keep]
-        for r in closed:
-            await self.db.execute("UPDATE tasks SET done=1 WHERE id=?", (r["id"],))
         if closed:
+            ts = now_iso or datetime.now().replace(microsecond=0).isoformat()
+            rev = await self.bump_rev(user_id)
+            for r in closed:
+                await self.db.execute(
+                    "UPDATE tasks SET done=1, updated_at=?, rev=? WHERE id=?", (ts, rev, r["id"])
+                )
             await self.db.commit()
         return closed
 
@@ -372,16 +381,21 @@ class Storage:
         async with self.db.execute("SELECT * FROM tasks WHERE id=? AND user_id=?", (task_id, user_id)) as cur:
             return await cur.fetchone()
 
-    async def complete_task(self, user_id: int, task_id: int) -> bool:
-        cur = await self.db.execute("UPDATE tasks SET done=1 WHERE id=? AND user_id=?", (task_id, user_id))
-        if cur.rowcount > 0:
-            rev = await self.bump_rev(user_id)
-            await self.db.execute(
-                "UPDATE tasks SET updated_at=?, rev=? WHERE id=?",
-                (datetime.now().replace(microsecond=0).isoformat(), rev, task_id),
-            )
+    async def complete_task(self, user_id: int, task_id: int, now_iso: str | None = None) -> bool:
+        async with self.db.execute(
+            "SELECT id FROM tasks WHERE id=? AND user_id=?", (task_id, user_id)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return False
+        ts = now_iso or datetime.now().replace(microsecond=0).isoformat()
+        rev = await self.bump_rev(user_id)
+        await self.db.execute(
+            "UPDATE tasks SET done=1, updated_at=?, rev=? WHERE id=? AND user_id=?",
+            (ts, rev, task_id, user_id),
+        )
         await self.db.commit()
-        return cur.rowcount > 0
+        return True
 
     async def due_reminders(self, user_id: int, before_iso: str) -> list[aiosqlite.Row]:
         """Несделанные дела с напоминанием не позже before_iso и ещё не отправленные."""
@@ -405,21 +419,30 @@ class Storage:
         ) as cur:
             return await cur.fetchall()
 
-    async def mark_reminded(self, task_id: int) -> None:
-        await self.db.execute("UPDATE tasks SET reminded=1 WHERE id=?", (task_id,))
+    async def mark_reminded(self, task_id: int, now_iso: str | None = None) -> None:
+        """Помечает напоминание отправленным и сообщает об этом PWA (rev + updated_at)."""
+        async with self.db.execute("SELECT user_id, reminded FROM tasks WHERE id=?", (task_id,)) as cur:
+            row = await cur.fetchone()
+        if row is None or int(row["reminded"] or 0) == 1:
+            return
+        ts = now_iso or datetime.now().replace(microsecond=0).isoformat()
+        rev = await self.bump_rev(int(row["user_id"]))
+        await self.db.execute(
+            "UPDATE tasks SET reminded=1, updated_at=?, rev=? WHERE id=?", (ts, rev, task_id)
+        )
         await self.db.commit()
 
     # --- покупки ---
 
     async def add_shopping(self, user_id: int, name: str, qty: float, unit: str, now_iso: str) -> int:
-        cur = await self.db.execute(
-            "INSERT INTO shopping(user_id, name, qty, unit, created_at) VALUES(?,?,?,?,?)",
-            (user_id, name, qty, unit, now_iso),
-        )
         rev = await self.bump_rev(user_id)
-        await self.db.execute("UPDATE shopping SET updated_at=?, rev=? WHERE id=?", (now_iso, rev, cur.lastrowid))
+        cur = await self.db.execute(
+            "INSERT INTO shopping(user_id, name, qty, unit, created_at, uid, updated_at, rev)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (user_id, name, qty, unit, now_iso, uuid.uuid4().hex, now_iso, rev),
+        )
         await self.db.commit()
-        return cur.lastrowid
+        return int(cur.lastrowid)
 
     async def list_shopping(self, user_id: int, bought: int = 0) -> list[aiosqlite.Row]:
         async with self.db.execute(
@@ -428,7 +451,7 @@ class Storage:
         ) as cur:
             return await cur.fetchall()
 
-    async def buy_item(self, user_id: int, name_part: str) -> list[aiosqlite.Row]:
+    async def buy_item(self, user_id: int, name_part: str, now_iso: str | None = None) -> list[aiosqlite.Row]:
         """Отмечает купленными все подходящие по подстроке позиции (регистронезависимо).
 
         SQLite lower()/LIKE работают только с ASCII, поэтому кириллицу фильтруем в Python.
@@ -436,15 +459,17 @@ class Storage:
         async with self.db.execute(
             "SELECT * FROM shopping WHERE user_id=? AND bought=0", (user_id,)
         ) as cur:
-            rows = await cur.fetchall()
+            all_rows = await cur.fetchall()
         needle = name_part.lower()
-        rows = [r for r in rows if needle in r["name"].lower()]
-        now_iso = datetime.now().replace(microsecond=0).isoformat()
-        for r in rows:
-            await self.db.execute("UPDATE shopping SET bought=1 WHERE id=?", (r["id"],))
-            rev = await self.bump_rev(user_id)
-            await self.db.execute("UPDATE shopping SET updated_at=?, rev=? WHERE id=?", (now_iso, rev, r["id"]))
+        rows = [r for r in all_rows if needle in r["name"].lower()]
         if rows:
+            ts = now_iso or datetime.now().replace(microsecond=0).isoformat()
+            rev = await self.bump_rev(user_id)
+            for r in rows:
+                await self.db.execute(
+                    "UPDATE shopping SET bought=1, updated_at=?, rev=? WHERE id=?",
+                    (ts, rev, r["id"]),
+                )
             await self.db.commit()
         return rows
 
@@ -453,15 +478,15 @@ class Storage:
     async def add_meal(self, user_id: int, meal_type: str, title: str, grams: float | None,
                        calories: float | None, protein: float | None, fat: float | None,
                        carbs: float | None, ai_estimated: bool, eaten_at: str) -> int:
-        cur = await self.db.execute(
-            "INSERT INTO meals(user_id, meal_type, title, grams, calories, protein, fat, carbs, ai_estimated, eaten_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (user_id, meal_type, title, grams, calories, protein, fat, carbs, 1 if ai_estimated else 0, eaten_at),
-        )
         rev = await self.bump_rev(user_id)
-        await self.db.execute("UPDATE meals SET updated_at=?, rev=? WHERE id=?", (eaten_at, rev, cur.lastrowid))
+        cur = await self.db.execute(
+            "INSERT INTO meals(user_id, meal_type, title, grams, calories, protein, fat, carbs, ai_estimated,"
+            " eaten_at, uid, updated_at, rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (user_id, meal_type, title, grams, calories, protein, fat, carbs, 1 if ai_estimated else 0,
+             eaten_at, uuid.uuid4().hex, eaten_at, rev),
+        )
         await self.db.commit()
-        return cur.lastrowid
+        return int(cur.lastrowid)
 
     async def meals_on(self, user_id: int, day_iso: str) -> list[aiosqlite.Row]:
         async with self.db.execute(
@@ -499,27 +524,25 @@ class Storage:
             pos("C"), pos("D"), pos("B12"), pos("Fe"),
             now_iso, now_iso,
         )
+        rev = await self.bump_rev(user_id)
         await self.db.execute(
             "INSERT INTO user_products(user_id, name, normalized_name, aliases, kcal, protein, fat, carbs,"
-            " fiber, vit_c, vit_d, vit_b12, iron, created_at, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " fiber, vit_c, vit_d, vit_b12, iron, created_at, updated_at, uid, rev)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(user_id, normalized_name) DO UPDATE SET"
             " name=excluded.name,"
             " aliases=CASE WHEN excluded.aliases<>'' THEN excluded.aliases ELSE user_products.aliases END,"
             " kcal=excluded.kcal, protein=excluded.protein, fat=excluded.fat, carbs=excluded.carbs,"
             " fiber=excluded.fiber, vit_c=excluded.vit_c, vit_d=excluded.vit_d, vit_b12=excluded.vit_b12,"
-            " iron=excluded.iron, updated_at=excluded.updated_at, deleted_at=NULL",
-            (user_id, values[0], nn) + values[1:],
+            " iron=excluded.iron, updated_at=excluded.updated_at, deleted_at=NULL,"
+            " uid=COALESCE(NULLIF(user_products.uid,''), excluded.uid), rev=excluded.rev",
+            (user_id, values[0], nn) + values[1:] + (uuid.uuid4().hex, rev),
         )
         await self.db.commit()
         async with self.db.execute(
             "SELECT id FROM user_products WHERE user_id=? AND normalized_name=?", (user_id, nn)
         ) as cur:
             row = await cur.fetchone()
-        if row:
-            rev = await self.bump_rev(user_id)
-            await self.db.execute("UPDATE user_products SET rev=? WHERE id=?", (rev, row["id"]))
-            await self.db.commit()
         return int(row["id"]) if row else 0
 
     async def list_user_products(self, user_id: int) -> list[aiosqlite.Row]:
@@ -537,11 +560,11 @@ class Storage:
         ) as cur:
             return await cur.fetchone()
 
-    async def delete_user_product(self, user_id: int, name: str) -> bool:
+    async def delete_user_product(self, user_id: int, name: str, now_iso: str | None = None) -> bool:
         # Мягкое удаление (tombstone): иначе продукт «восстанет» при синхронизации с PWA.
         # Удаляем по нормализованному имени (SQLite lower() не работает с кириллицей)
         nn = norm_name(name)
-        now_iso = datetime.now().replace(microsecond=0).isoformat()
+        ts = now_iso or datetime.now().replace(microsecond=0).isoformat()
         async with self.db.execute(
             "SELECT id FROM user_products WHERE user_id=? AND normalized_name=? AND deleted_at IS NULL",
             (user_id, nn),
@@ -551,7 +574,7 @@ class Storage:
             return False
         rev = await self.bump_rev(user_id)
         await self.db.execute(
-            "UPDATE user_products SET deleted_at=?, rev=? WHERE id=?", (now_iso, rev, row["id"])
+            "UPDATE user_products SET deleted_at=?, updated_at=?, rev=? WHERE id=?", (ts, ts, rev, row["id"])
         )
         await self.db.commit()
         return True
@@ -560,14 +583,14 @@ class Storage:
 
     async def add_expense(self, user_id: int, amount_kopeks: int, category: str, store: str | None,
                           title: str | None, spent_at: str) -> int:
-        cur = await self.db.execute(
-            "INSERT INTO expenses(user_id, amount_kopeks, category, store, title, spent_at) VALUES(?,?,?,?,?,?)",
-            (user_id, amount_kopeks, category, store, title, spent_at),
-        )
         rev = await self.bump_rev(user_id)
-        await self.db.execute("UPDATE expenses SET updated_at=?, rev=? WHERE id=?", (spent_at, rev, cur.lastrowid))
+        cur = await self.db.execute(
+            "INSERT INTO expenses(user_id, amount_kopeks, category, store, title, spent_at, uid, updated_at, rev)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
+            (user_id, amount_kopeks, category, store, title, spent_at, uuid.uuid4().hex, spent_at, rev),
+        )
         await self.db.commit()
-        return cur.lastrowid
+        return int(cur.lastrowid)
 
     async def expenses_between(self, user_id: int, from_iso: str, to_iso: str) -> list[aiosqlite.Row]:
         async with self.db.execute(

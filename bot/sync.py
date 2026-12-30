@@ -45,7 +45,6 @@ ENTITIES: dict[str, str] = {
     "userProducts": "user_products",
 }
 
-MAX_RECORDS_PER_ENTITY = 500
 TOMBSTONE_TTL_DAYS = 90
 
 # on_task_changed(user_id, task_id, title, remind_at_local|None, done) — перепланирование напоминаний.
@@ -330,14 +329,26 @@ class SyncService:
         table = ENTITIES[entity]
         db = self.storage.db
         changed = 0
-        for rec in records[:MAX_RECORDS_PER_ENTITY]:
+        for rec in records:
             clean = sanitize_record(entity, rec)
             if clean is None:
                 continue
             uid = clean["uid"]
             if entity == "tasks":
                 async with db.execute(
-                    "SELECT * FROM tasks WHERE user_id=? AND (uid=? OR web_id=?)", (user_id, uid, uid)
+                    "SELECT * FROM tasks WHERE user_id=? AND (uid=? OR web_id=?)"
+                    " ORDER BY (uid=?) DESC LIMIT 1", (user_id, uid, uid, uid)
+                ) as cur:
+                    row = await cur.fetchone()
+            elif entity == "userProducts":
+                nn = norm_name(clean["name"])
+                if not nn:
+                    continue
+                # Ищем и по uid, и по нормализованному имени (оно уникально в таблице):
+                # так правка продукта, созданного ботом или старым клиентом, обновляет ту же строку.
+                async with db.execute(
+                    "SELECT * FROM user_products WHERE user_id=? AND (uid=? OR normalized_name=?)"
+                    " ORDER BY (uid=?) DESC LIMIT 1", (user_id, uid, nn, uid)
                 ) as cur:
                     row = await cur.fetchone()
             else:
@@ -345,7 +356,11 @@ class SyncService:
                     f"SELECT * FROM {table} WHERE user_id=? AND uid=?", (user_id, uid)
                 ) as cur:
                     row = await cur.fetchone()
-            if row is not None and self._stored_content(entity, row) == self._content_from_clean(entity, clean):
+            same_content = (row is not None
+                            and self._stored_content(entity, row) == self._content_from_clean(entity, clean))
+            # Для userProducts строка с тем же именем, но другим/пустым uid — это ещё не
+            # «та же запись» для клиента: её нужно обновить и усыновить uid клиента.
+            if same_content and not (entity == "userProducts" and (row["uid"] or "") != uid):
                 continue  # содержимое не изменилось — идемпотентный повтор, ревизию не плодим
             rev = await self.storage.bump_rev(user_id)
             if row is None:
@@ -445,7 +460,7 @@ class SyncService:
                 return 0
             per = clean["per100"]
             created_local = now_local
-            cur = await db.execute(
+            await db.execute(
                 "INSERT INTO user_products(user_id, name, normalized_name, aliases, kcal, protein, fat, carbs,"
                 " fiber, vit_c, vit_d, vit_b12, iron, created_at, updated_at, uid, rev)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
@@ -453,12 +468,18 @@ class SyncService:
                 " name=excluded.name, aliases=excluded.aliases, kcal=excluded.kcal, protein=excluded.protein,"
                 " fat=excluded.fat, carbs=excluded.carbs, fiber=excluded.fiber, vit_c=excluded.vit_c,"
                 " vit_d=excluded.vit_d, vit_b12=excluded.vit_b12, iron=excluded.iron,"
-                " updated_at=excluded.updated_at, deleted_at=NULL",
+                " updated_at=excluded.updated_at, deleted_at=NULL, uid=excluded.uid, rev=excluded.rev",
                 (user_id, clean["name"], nn, "|".join(clean["aliases"]),
                  per.get("kcal", 0), per.get("p", 0), per.get("f", 0), per.get("c", 0),
                  per.get("fib", 0), per.get("C", 0), per.get("D", 0), per.get("B12", 0), per.get("Fe", 0),
                  created_local, now_local, clean["uid"], rev),
             )
+            await db.commit()
+            async with db.execute(
+                "SELECT id FROM user_products WHERE user_id=? AND normalized_name=?", (user_id, nn)
+            ) as cur2:
+                found = await cur2.fetchone()
+            return int(found["id"]) if found else 0
         else:
             return 0
         await db.commit()
@@ -469,10 +490,13 @@ class SyncService:
         row_id = int(row["id"])
         if entity == "tasks":
             remind_local = utc_to_local_col(clean["reminder_utc"], self.tz)
+            reminded = clean["reminded"]
+            if (row["remind_at"] or None) != (remind_local or None):
+                reminded = 0  # время напоминания изменилось — напоминание снова активно
             await db.execute(
-                "UPDATE tasks SET title=?, done=?, reminded=COALESCE(reminded,0), remind_at=?, updated_at=?, rev=?,"
+                "UPDATE tasks SET title=?, done=?, reminded=?, remind_at=?, updated_at=?, rev=?,"
                 " deleted_at=NULL, web_id=COALESCE(web_id, ?) WHERE id=?",
-                (clean["title"], clean["done"], remind_local, now_local, rev, clean["uid"], row_id),
+                (clean["title"], clean["done"], reminded, remind_local, now_local, rev, clean["uid"], row_id),
             )
         elif entity == "shopping":
             await db.execute(
@@ -507,13 +531,14 @@ class SyncService:
             )
         elif entity == "userProducts":
             per = clean["per100"]
+            nn = norm_name(clean["name"])
             await db.execute(
-                "UPDATE user_products SET name=?, aliases=?, kcal=?, protein=?, fat=?, carbs=?, fiber=?,"
-                " vit_c=?, vit_d=?, vit_b12=?, iron=?, updated_at=?, rev=?, deleted_at=NULL"
-                " WHERE user_id=? AND id=?",
-                (clean["name"], "|".join(clean["aliases"]), per.get("kcal", 0), per.get("p", 0),
-                 per.get("f", 0), per.get("c", 0), per.get("fib", 0), per.get("C", 0), per.get("D", 0),
-                 per.get("B12", 0), per.get("Fe", 0), now_local, rev, user_id, row_id),
+                "UPDATE user_products SET name=?, normalized_name=?, uid=?, aliases=?, kcal=?, protein=?,"
+                " fat=?, carbs=?, fiber=?, vit_c=?, vit_d=?, vit_b12=?, iron=?, updated_at=?, rev=?,"
+                " deleted_at=NULL WHERE user_id=? AND id=?",
+                (clean["name"], nn, clean["uid"], "|".join(clean["aliases"]), per.get("kcal", 0),
+                 per.get("p", 0), per.get("f", 0), per.get("c", 0), per.get("fib", 0), per.get("C", 0),
+                 per.get("D", 0), per.get("B12", 0), per.get("Fe", 0), now_local, rev, user_id, row_id),
             )
         await db.commit()
 
@@ -528,7 +553,7 @@ class SyncService:
             if entity not in ENTITIES or not isinstance(items, dict):
                 continue
             table = ENTITIES[entity]
-            for uid, _at in list(items.items())[:MAX_RECORDS_PER_ENTITY]:
+            for uid, _at in items.items():
                 uid = " ".join(str(uid or "").split())[:64]
                 if not uid:
                     continue
@@ -640,6 +665,10 @@ class SyncService:
 
             full = False
             if base_rev is None or base_rev < state["gc_watermark"]:
+                full = True
+            elif base_rev > state["rev"]:
+                # Курсор клиента «из будущего» (например, БД сервера пересоздана):
+                # дельта по такому base_rev была бы пустой и клиент застрял бы со старыми данными.
                 full = True
 
             changes_in = payload.get("changes") if isinstance(payload.get("changes"), dict) else {}

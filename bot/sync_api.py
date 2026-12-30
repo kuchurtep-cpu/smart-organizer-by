@@ -96,11 +96,16 @@ class _RateLimiter:
 
     def allow(self, key: str) -> bool:
         now = time.monotonic()
-        arr = [t for t in self.hits.get(key, []) if now - t < 60]
+        cutoff = now - 60
+        arr = [t for t in self.hits.get(key, []) if t > cutoff]
         arr.append(now)
         self.hits[key] = arr
-        if len(self.hits) > 4096:  # не растём бесконечно
-            self.hits = {k: v for k, v in self.hits.items() if v}
+        if len(self.hits) > 4096:  # не растём бесконечно: вычищаем IP без свежих запросов
+            self.hits = {k: v for k, v in self.hits.items() if v and v[-1] > cutoff}
+            if len(self.hits) > 4096:  # все активны — отбрасываем самые старые ключи
+                for old_key in list(self.hits)[:len(self.hits) - 4096]:
+                    if old_key != key:
+                        self.hits.pop(old_key, None)
         return len(arr) <= self.limit
 
 

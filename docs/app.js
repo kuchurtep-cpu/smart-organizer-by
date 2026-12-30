@@ -847,11 +847,13 @@
   /* ================= Данные: экспорт, импорт, демо, сброс ================= */
   var BACKUP_KEY = 'smartlife_by_backup';
   function stateForExport() {
-    // Токен API и токен синхронизации в файл не попадают: экспорт можно безопасно пересылать и хранить в облаке.
+    // Токены, личные адреса серверов и курсор синхронизации в файл не попадают:
+    // экспорт можно безопасно пересылать и хранить в облаке.
     // Rev/отпечатки сбрасываем: после импорта на новом устройстве будет полный снимок с сервера.
     var copy = JSON.parse(JSON.stringify(state));
-    if (copy && copy.settings) { copy.settings.apiToken = ''; }
+    if (copy && copy.settings) { copy.settings.apiToken = ''; copy.settings.backendUrl = 'http://localhost:8000'; }
     if (copy && copy.sync) {
+      copy.sync.url = ''; copy.sync.userId = 0;
       copy.sync.token = ''; copy.sync.rev = 0; copy.sync.profileRev = 0;
       copy.sync.fp = {}; copy.sync.profileHash = ''; copy.sync.lastSyncAt = '';
     }
@@ -890,6 +892,13 @@
     base.profile = Object.assign(base.profile, s.profile || {});
     base.settings = Object.assign(base.settings, s.settings || {});
     if (s.sync && typeof s.sync === 'object') base.sync = Object.assign(base.sync, s.sync);
+    // Привязку этого устройства импорт не меняет: адрес и токен синхронизации остаются
+    // текущими, а курсор сбрасывается — данные из файла сверятся с сервером заново.
+    if (state && state.sync && state.sync.url) {
+      base.sync.url = state.sync.url;
+      base.sync.token = state.sync.token || '';
+    }
+    base.sync.rev = 0; base.sync.profileRev = 0; base.sync.fp = {}; base.sync.profileHash = ''; base.sync.lastSyncAt = '';
     ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory', 'myProducts'].forEach(function (k) {
       if (Array.isArray(s[k])) {
         base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; }).map(function (x) { return x.id ? x : Object.assign({ id: uid() }, x); });

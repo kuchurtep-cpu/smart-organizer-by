@@ -35,6 +35,8 @@ jobs:
         run: node scripts/build-products.mjs --check
       - name: Тесты JS (76 тестов)
         run: node tests/core.test.js
+      - name: Тесты офлайн-клиента синхронизации (docs/sync.js)
+        run: node tests/sync_client.test.js
       - name: Паритет веб-парсера (фикстуры tests/parity)
         run: node tests/parity/run_web.js
 
@@ -67,7 +69,7 @@ jobs:
           cache-dependency-path: bot/requirements.txt
       - name: Установка зависимостей
         run: pip install -r bot/requirements.txt
-      - name: Тесты бота (56 тестов)
+      - name: Тесты бота (58 тестов)
         run: python tests/test_bot.py
       - name: Тесты синхронизации бот↔PWA
         run: python tests/test_sync.py

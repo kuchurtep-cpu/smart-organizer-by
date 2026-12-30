@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hmac
 import os
 import time
 from collections import defaultdict, deque
@@ -141,7 +142,7 @@ async def health() -> dict[str, Any]:
 @app.post("/parse")
 async def parse(request: ParseRequest, req: Request, authorization: str | None = Header(default=None)) -> Any:
     expected_token = os.getenv("API_TOKEN", "").strip()
-    if expected_token and authorization != f"Bearer {expected_token}":
+    if expected_token and not hmac.compare_digest(authorization or "", f"Bearer {expected_token}"):
         raise HTTPException(status_code=401, detail="Неверный или отсутствующий токен API")
 
     client_key = resolve_client_ip(

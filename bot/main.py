@@ -459,7 +459,7 @@ async def _sync_web_tasks(payload: dict, user_id: int, storage: Storage, cfg: Co
     # Если веб-приложение урезало список из-за лимита sendData — не закрываем ничего:
     # «дело не пришло» в этом случае не значит «дело удалено».
     if not payload.get("truncated"):
-        closed_rows = await storage.complete_web_tasks_except(user_id, [t["id"] for t in tasks])
+        closed_rows = await storage.complete_web_tasks_except(user_id, [t["id"] for t in tasks], now_iso)
         for row in closed_rows:
             if sched is not None and hasattr(sched, "cancel"):
                 sched.cancel(row["id"])
@@ -794,7 +794,7 @@ async def _save_draft(draft: dict, user_id: int, now: datetime, storage: Storage
         if draft.get("store") or title:
             await storage.remember_price(user_id, title, kopeks, draft.get("store"), now_iso)
             # купленный товар убирается из списка покупок (как в веб-приложении)
-            await storage.buy_item(user_id, title)
+            await storage.buy_item(user_id, title, now_iso)
         return f"💸 Расход записан: {fmt_byn(kopeks)} BYN · {html.escape(draft.get('category') or 'Другое')}"
 
     if t == "shopping":
@@ -915,6 +915,7 @@ async def cmd_done(message: Message, storage: Storage, sched: ReminderScheduler,
         await message.answer("Формат: /done &lt;номер&gt;, например /done 3. Номера дел — в /tasks или /today.")
         return
     user_id = message.from_user.id
+    now_iso = now_local_iso(cfg.tz)
     lines = []
     for task_id in ids[:20]:
         row = await storage.get_task(user_id, task_id)
@@ -923,7 +924,7 @@ async def cmd_done(message: Message, storage: Storage, sched: ReminderScheduler,
         elif row["done"]:
             lines.append(f"• #{task_id} — уже выполнено")
         else:
-            await storage.complete_task(user_id, task_id)
+            await storage.complete_task(user_id, task_id, now_iso)
             sched.cancel(task_id)
             lines.append(f"✅ #{task_id} выполнено: {html.escape(row['title'])}")
     if len(ids) > 20:
@@ -953,7 +954,7 @@ async def cmd_bought(message: Message, storage: Storage, cfg: Config, command: C
     if not command.args:
         await message.answer("Формат: /bought &lt;название&gt;, например /bought молоко")
         return
-    rows = await storage.buy_item(message.from_user.id, command.args.strip())
+    rows = await storage.buy_item(message.from_user.id, command.args.strip(), now_local_iso(cfg.tz))
     if not rows:
         await message.answer("Не нашёл такой позиции в списке (см. /list).")
         return
@@ -1028,12 +1029,37 @@ async def cmd_report(message: Message, storage: Storage, cfg: Config) -> None:
 
 # --- отправка напоминаний и догон пропущенного ---
 
-async def _send_reminder(user_id: int, task_id: int, title: str, bot: Bot) -> None:
+async def _on_task_changed(sched, storage: Storage, cfg: Config, user_id: int, task_id: int,
+                           title: str, remind_at: str | None, done: bool) -> None:
+    """Дело изменилось в приложении: перепланировать/снять напоминание в Telegram."""
+    if sched is None:
+        return
+    if done or not remind_at:
+        sched.cancel(task_id)
+        return
+    row = await storage.get_task(user_id, task_id)
+    if row is None or row["done"] or row["reminded"]:
+        sched.cancel(task_id)  # уже отправленное/закрытое дело повторно не планируем
+        return
+    try:
+        dt = datetime.fromisoformat(remind_at)
+    except (TypeError, ValueError):
+        return
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=cfg.tz)
+    sched.schedule(user_id, task_id, title, dt)
+
+
+async def _send_reminder(user_id: int, task_id: int, title: str, bot: Bot, cfg: Config | None = None) -> bool:
+    """Отправляет напоминание. True — если сообщение реально ушло (тогда помечаем reminded=1)."""
     try:
         await bot.send_message(user_id, f"🔔 <b>Напоминание</b>\n{html.escape(title)}")
     except Exception:
+        # Не помечаем reminded: при следующем запуске /catchup попытка повторится.
         log.exception("Не удалось отправить напоминание user_id=%s", user_id)
-    await _storage_ref.mark_reminded(task_id)
+        return False
+    await _storage_ref.mark_reminded(task_id, now_local_iso(cfg.tz) if cfg is not None else None)
+    return True
 
 
 _storage_ref: Storage | None = None
@@ -1054,9 +1080,9 @@ async def _catchup(bot: Bot, storage: Storage, sched: ReminderScheduler, cfg: Co
         rows = await storage.due_reminders(uid, before)
         send, mark = sched.catchup(rows, now, cfg.catchup_hours)
         for row in send:
-            await _send_reminder(uid, row["id"], row["title"], bot)
+            await _send_reminder(uid, row["id"], row["title"], bot, cfg)
         for row in mark:
-            await storage.mark_reminded(row["id"])
+            await storage.mark_reminded(row["id"], now_local_iso(cfg.tz))
         if send:
             log.info("Догнано напоминаний: %s", len(send))
     # Будущие напоминания после рестарта: задачи APScheduler живут в памяти, ставим их заново
@@ -1084,19 +1110,7 @@ async def main() -> None:
 
     async def on_task_changed(user_id: int, task_id: int, title: str,
                               remind_at: str | None, done: bool) -> None:
-        """Из дело изменилось в приложении: перепланировать/снять напоминание в Telegram."""
-        if sched is None:
-            return
-        if done or not remind_at:
-            sched.cancel(task_id)
-            return
-        try:
-            dt = datetime.fromisoformat(remind_at)
-        except (TypeError, ValueError):
-            return
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=cfg.tz)
-        sched.schedule(user_id, task_id, title, dt)
+        await _on_task_changed(sched, storage, cfg, user_id, task_id, title, remind_at, done)
 
     sync_service = SyncService(storage, cfg.tz, on_task_changed=on_task_changed)
     sync_app = create_app(storage, cfg, sync_service)
@@ -1112,7 +1126,7 @@ async def main() -> None:
     dp["sched"] = sched
 
     async def on_reminder(user_id: int, task_id: int, title: str) -> None:
-        await _send_reminder(user_id, task_id, title, bot)
+        await _send_reminder(user_id, task_id, title, bot, cfg)
 
     sched.start(on_reminder)
     dp.include_router(router)

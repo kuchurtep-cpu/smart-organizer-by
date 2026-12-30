@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "bot"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from storage import Storage, fmt_byn  # noqa: E402
+from storage import Storage, fmt_byn, now_local_iso  # noqa: E402
 from local_parser import parse_local  # noqa: E402
 from ai_bridge import parse_phrase, _merge  # noqa: E402
 from reminders import ReminderScheduler  # noqa: E402
@@ -1286,6 +1286,106 @@ class RegressionTests(unittest.TestCase):
                 return sched.has_job(task_id)
             finally:
                 sched.shutdown()
+                await storage.close()
+                os.unlink(path)
+
+        self.assertTrue(run(go()))
+
+    def test_send_reminder_marks_only_on_success_and_bumps_rev(self):
+        from config import Config
+
+        async def go():
+            tz = ZoneInfo("Europe/Minsk")
+            path = os.path.join(tempfile.mkdtemp(), "t.db")
+            storage = Storage(path)
+            await storage.open()
+            old_ref = bot_main._storage_ref
+            bot_main._storage_ref = storage
+            try:
+                now = datetime.now(tz)
+                past = (now - timedelta(minutes=5)).replace(tzinfo=None, microsecond=0).isoformat()
+                tid = await storage.add_task(1, "Позвонить", past, now.isoformat())
+                cfg = Config(allowed_user_ids=(1,), tz=tz)
+
+                class BadBot:
+                    async def send_message(self, *a, **k):
+                        raise RuntimeError("telegram недоступен")
+
+                class GoodBot:
+                    sent = 0
+
+                    async def send_message(self, *a, **k):
+                        GoodBot.sent += 1
+
+                with self.assertLogs(level="ERROR"):
+                    ok = await bot_main._send_reminder(1, tid, "Позвонить", BadBot(), cfg)
+                self.assertFalse(ok)
+                row = await storage.get_task(1, tid)
+                self.assertEqual(row["reminded"], 0, "при ошибке отправки reminded не ставится")
+
+                rev0 = (await storage.get_sync_state(1))["rev"]
+                t0 = now_local_iso(tz)
+                ok = await bot_main._send_reminder(1, tid, "Позвонить", GoodBot(), cfg)
+                t1 = now_local_iso(tz)
+                self.assertTrue(ok)
+                self.assertEqual(GoodBot.sent, 1)
+                row = await storage.get_task(1, tid)
+                self.assertEqual(row["reminded"], 1)
+                st = await storage.get_sync_state(1)
+                self.assertGreater(st["rev"], rev0, "mark_reminded должен увеличивать rev для дельты PWA")
+                self.assertEqual(row["rev"], st["rev"])
+                self.assertTrue(t0 <= row["updated_at"] <= t1)
+                return True
+            finally:
+                bot_main._storage_ref = old_ref
+                await storage.close()
+                os.unlink(path)
+
+        self.assertTrue(run(go()))
+
+    def test_task_changed_from_app_does_not_reschedule_reminded_task(self):
+        from config import Config
+
+        class FakeSched:
+            def __init__(self):
+                self.cancelled = []
+                self.scheduled = []
+
+            def cancel(self, task_id):
+                self.cancelled.append(task_id)
+                return True
+
+            def schedule(self, user_id, task_id, title, run_at):
+                self.scheduled.append((user_id, task_id, title, run_at))
+                return True
+
+        async def go():
+            tz = ZoneInfo("Europe/Minsk")
+            cfg = Config(allowed_user_ids=(1,), tz=tz)
+            path = os.path.join(tempfile.mkdtemp(), "t.db")
+            storage = Storage(path)
+            await storage.open()
+            try:
+                now = datetime.now(tz)
+                later = (now + timedelta(hours=2)).replace(tzinfo=None, microsecond=0).isoformat()
+                tid = await storage.add_task(1, "Позвонить", later, now.isoformat())
+                sched = FakeSched()
+                # Новое дело с будущим временем планируется
+                await bot_main._on_task_changed(sched, storage, cfg, 1, tid, "Позвонить", later, False)
+                self.assertEqual(len(sched.scheduled), 1)
+                # Напоминание уже отправлено (reminded=1): push из PWA не планирует его заново
+                await storage.mark_reminded(tid, now.isoformat())
+                sched.scheduled.clear()
+                sched.cancelled.clear()
+                await bot_main._on_task_changed(sched, storage, cfg, 1, tid, "Позвонить", later, False)
+                self.assertEqual(sched.scheduled, [])
+                self.assertEqual(sched.cancelled, [tid])
+                # Закрытое дело — только снятие
+                await bot_main._on_task_changed(sched, storage, cfg, 1, tid, "Позвонить", later, True)
+                self.assertEqual(sched.cancelled, [tid, tid])
+                self.assertEqual(sched.scheduled, [])
+                return True
+            finally:
                 await storage.close()
                 os.unlink(path)
 
