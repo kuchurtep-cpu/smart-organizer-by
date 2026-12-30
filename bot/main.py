@@ -4,9 +4,10 @@
 Команды: /start /help /app /today /tasks /done /list /bought /spent /ate /report
 Свободный текст -> ИИ/локальный разбор -> черновик с кнопками «Записать»/«Отмена».
 
-Данные — в SQLite (bot/smartlife_bot.db). Бот персональный: доступ только у
-ID из ALLOWED_USER_IDS; если список пуст, доступ получает только самый первый
-пользователь, написавший /start (bootstrap), остальные получают отказ.
+Данные — в SQLite (bot/smartlife_bot.db). Бот персональный: доступ есть у ID из
+ALLOWED_USER_IDS (первый ID — владелец/админ) и у пользователей, одобренных
+владельцем через /allow или кнопку «✅ Разрешить доступ». Если список пуст,
+доступ получает только самый первый пользователь, написавший /start (bootstrap).
 """
 from __future__ import annotations
 
@@ -52,12 +53,40 @@ TYPE_LABELS = {"task": "📌 Дело", "shopping": "🛒 Покупка", "food
 
 # --- доступ ---
 
+def _admin_id(cfg: Config) -> int | None:
+    """Владелец бота — первый ID из ALLOWED_USER_IDS (None, если список пуст)."""
+    return cfg.allowed_user_ids[0] if cfg.allowed_user_ids else None
+
+
+def _is_admin(user_id: int, cfg: Config) -> bool:
+    admin = _admin_id(cfg)
+    return admin is not None and user_id == admin
+
+
 async def _check_access(message: Message, storage: Storage, cfg: Config) -> bool:
     user_id = message.from_user.id if message.from_user else 0
     if await storage.is_allowed(user_id, cfg.allowed_user_ids):
         return True
-    await message.answer("⛔️ Этот бот персональный. Попросите владельца добавить ваш ID в ALLOWED_USER_IDS (bot/.env).")
+    await message.answer(
+        "⛔️ Этот бот персональный.\n"
+        f"Ваш ID: <code>{user_id}</code> — отправьте его владельцу, он откроет доступ."
+    )
     return False
+
+
+def _welcome_text() -> str:
+    return (
+        "👋 <b>Умный день · SmartLife BY</b>\n\n"
+        "Просто пишите фразы обычным языком — бот разложит их по разделам:\n"
+        "• «Купил молоко в Евроопте за 2.50» → расход\n"
+        "• «Съел 2 яйца и 200 г гречки» → питание и КБЖУ\n"
+        "• «Напомни в 18:30 купить хлеб» → дело с напоминанием\n"
+        "• «Добавь в покупки молоко 2 л» → список покупок\n\n"
+        "Команды: /today — сегодня, /tasks — все дела, /done &lt;номер&gt; — закрыть дело,\n"
+        "/list — покупки, /bought &lt;название&gt; — куплено, /spent &lt;сумма&gt; — расход,\n"
+        "/ate &lt;еда&gt;, /report — итог месяца, /app — веб-приложение, /help — справка.\n\n"
+        "Каждая запись появляется только после вашего подтверждения (✅/❌)."
+    )
 
 
 # --- ссылка на веб-приложение (PWA) и установка на телефон ---
@@ -103,39 +132,51 @@ def _app_html(cfg: Config) -> str:
 # --- /start, /help ---
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, storage: Storage, cfg: Config) -> None:
+async def cmd_start(message: Message, storage: Storage, cfg: Config, bot: Bot) -> None:
     user_id = message.from_user.id if message.from_user else 0
     username = message.from_user.username if message.from_user else None
+    # Единая проверка доступа: ID в ALLOWED_USER_IDS (.env) ИЛИ одобрен через /allow (SQLite).
+    # Если ALLOWED_USER_IDS пуст — bootstrap: доступ только у самого первого пользователя.
     if cfg.allowed_user_ids:
-        allowed = user_id in cfg.allowed_user_ids
+        allowed = await storage.is_allowed(user_id, cfg.allowed_user_ids)
     else:
-        # Bootstrap: только самый первый пользователь, пока ALLOWED_USER_IDS пуст
         allowed = await storage.is_allowed(user_id, ()) or not await storage.has_users()
     if not allowed:
-        # Чужих не регистрируем и не раскрываем данные — только подсказка с их ID
+        # Чужих не регистрируем и не раскрываем данные — только подсказка с их ID.
+        # Владелец получает запрос доступа с кнопкой «Разрешить» (без рестарта бота).
         await message.answer(
             "⛔️ Этот бот персональный и уже настроен на другого владельца.\n"
-            f"Ваш ID: <code>{user_id}</code> — попросите владельца добавить его в ALLOWED_USER_IDS (bot/.env)."
+            f"Ваш ID: <code>{user_id}</code> — отправьте его владельцу, он откроет доступ."
         )
+        admin = _admin_id(cfg)
+        if admin is not None and admin != user_id:
+            await _notify_admin_access_request(bot, admin, user_id, username,
+                                              message.from_user.first_name if message.from_user else None)
         return
     is_new = await storage.add_user(user_id, username, now_local_iso(cfg.tz))
     if is_new:
         log.info("Зарегистрирован пользователь user_id=%s", user_id)
-    await message.answer(
-        "👋 <b>Умный день · SmartLife BY</b>\n\n"
-        "Просто пишите фразы обычным языком — бот разложит их по разделам:\n"
-        "• «Купил молоко в Евроопте за 2.50» → расход\n"
-        "• «Съел 2 яйца и 200 г гречки» → питание и КБЖУ\n"
-        "• «Напомни в 18:30 купить хлеб» → дело с напоминанием\n"
-        "• «Добавь в покупки молоко 2 л» → список покупок\n\n"
-        "Команды: /today — сегодня, /tasks — все дела, /done &lt;номер&gt; — закрыть дело,\n"
-        "/list — покупки, /bought &lt;название&gt; — куплено, /spent &lt;сумма&gt; — расход,\n"
-        "/ate &lt;еда&gt;, /report — итог месяца, /app — веб-приложение, /help — справка.\n\n"
-        "Каждая запись появляется только после вашего подтверждения (✅/❌)."
-    )
+    await message.answer(_welcome_text())
     app_html = _app_html(cfg)
     if app_html:
         await message.answer(app_html, reply_markup=_app_keyboard(cfg))
+
+
+async def _notify_admin_access_request(bot: Bot, admin_id: int, user_id: int,
+                                       username: str | None, first_name: str | None) -> None:
+    """Уведомляет владельца о запросе доступа от незнакомца + кнопка «✅ Разрешить доступ»."""
+    who = html.escape(str(username or first_name or "без имени"))
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Разрешить доступ", callback_data=f"allow_user:{user_id}"),
+    ]])
+    try:
+        await bot.send_message(
+            admin_id,
+            f"🔔 Запрос доступа от <code>{user_id}</code> (@{who})",
+            reply_markup=kb,
+        )
+    except Exception:
+        log.exception("Не удалось уведомить владельца (%s) о запросе доступа user_id=%s", admin_id, user_id)
 
 
 @router.message(Command("help"))
@@ -160,7 +201,7 @@ async def cmd_help(message: Message, storage: Storage, cfg: Config) -> None:
         "/ate &lt;фраза&gt; — записать приём пищи\n"
         "/report — итог месяца: расходы по категориям, калории\n"
         "/app — ссылка на веб-приложение и установка на телефон\n\n"
-        "Ваш ID: <code>" + str(message.from_user.id if message.from_user else 0) + "</code> — его можно вписать в ALLOWED_USER_IDS."
+        "Ваш ID: <code>" + str(message.from_user.id if message.from_user else 0) + "</code> — отправьте его владельцу, он откроет доступ (/allow)."
     )
     app_html = _app_html(cfg)
     if app_html:
@@ -175,6 +216,86 @@ async def cmd_app(message: Message, storage: Storage, cfg: Config) -> None:
         await message.answer("⚠️ APP_URL не задан в bot/.env — ссылка на приложение недоступна.")
         return
     await message.answer(_app_html(cfg), reply_markup=_app_keyboard(cfg))
+
+
+# --- управление доступом (только для владельца; работает без рестарта) ---
+
+def _parse_id_args(args: str | None) -> list[int]:
+    """Целые положительные ID из аргументов команды (без дублей, максимум 20)."""
+    ids: list[int] = []
+    for part in (args or "").replace(",", " ").split():
+        try:
+            uid = int(part)
+        except ValueError:
+            continue
+        if uid > 0 and uid not in ids:
+            ids.append(uid)
+    return ids[:20]
+
+
+@router.message(Command("allow"))
+async def cmd_allow(message: Message, storage: Storage, cfg: Config, command: CommandObject) -> None:
+    if not _is_admin(message.from_user.id if message.from_user else 0, cfg):
+        await message.answer("⛔️ Эта команда только для владельца бота.")
+        return
+    ids = _parse_id_args(command.args)
+    if not ids:
+        await message.answer("Формат: /allow &lt;user_id&gt; [user_id ...] — открыть доступ пользователю.")
+        return
+    lines = []
+    for uid in ids:
+        await storage.approve_user(uid, None, now_local_iso(cfg.tz))
+        lines.append(f"✅ Доступ для <code>{uid}</code> открыт")
+    await message.answer("\n".join(lines))
+
+
+@router.message(Command("deny"))
+async def cmd_deny(message: Message, storage: Storage, cfg: Config, command: CommandObject) -> None:
+    if not _is_admin(message.from_user.id if message.from_user else 0, cfg):
+        await message.answer("⛔️ Эта команда только для владельца бота.")
+        return
+    ids = _parse_id_args(command.args)
+    if not ids:
+        await message.answer("Формат: /deny &lt;user_id&gt; [user_id ...] — закрыть доступ пользователю.")
+        return
+    admin = _admin_id(cfg)
+    lines = []
+    for uid in ids:
+        if admin is not None and uid == admin:
+            lines.append(f"⚠️ <code>{uid}</code> — это владелец, его доступ закрыть нельзя.")
+            continue
+        if await storage.revoke_user(uid):
+            lines.append(f"🚫 Доступ для <code>{uid}</code> закрыт")
+        else:
+            lines.append(f"ℹ️ <code>{uid}</code> не был одобрен через бота (доступ закрыт, если он есть в ALLOWED_USER_IDS .env).")
+    await message.answer("\n".join(lines))
+
+
+@router.callback_query(F.data.startswith("allow_user:"))
+async def on_allow_user(callback: CallbackQuery, storage: Storage, cfg: Config) -> None:
+    """Кнопка «✅ Разрешить доступ» в уведомлении владельца: открывает доступ без рестарта."""
+    try:
+        target_id = int(callback.data.split(":", 1)[1])
+    except ValueError:
+        await callback.answer("Не понял кнопку")
+        return
+    if not _is_admin(callback.from_user.id if callback.from_user else 0, cfg):
+        await callback.answer("⛔️ Только владелец может открывать доступ")
+        return
+    await storage.approve_user(target_id, None, now_local_iso(cfg.tz))
+    try:
+        await callback.message.edit_text(f"✅ Доступ для <code>{target_id}</code> разрешён.")
+    except Exception:
+        log.debug("Не удалось обновить сообщение запроса доступа", exc_info=True)
+    await callback.answer("Доступ открыт")
+    # Приветствие пользователю — чтобы он сразу мог нажать /app и начать пользоваться
+    try:
+        await callback.bot.send_message(target_id, _welcome_text())
+        app_html = _app_html(cfg)
+        if app_html:
+            await callback.bot.send_message(target_id, app_html, reply_markup=_app_keyboard(cfg))
+    except Exception:
+        log.exception("Не удалось отправить приветствие одобренному пользователю %s", target_id)
 
 
 # --- данные из веб-приложения (Telegram.WebApp.sendData) ---

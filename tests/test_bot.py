@@ -382,7 +382,8 @@ class MainHelpersTests(unittest.TestCase):
             self.assertIsNone(main._positive_amount(bad))
         # main.py импортируется без ошибок, обработчики команд зарегистрированы
         self.assertGreaterEqual(len(main.router.message.handlers), 10)
-        self.assertEqual(len(main.router.callback_query.handlers), 1)
+        # callback-хендлеров два: подтверждение черновика и кнопка «Разрешить доступ»
+        self.assertEqual(len(main.router.callback_query.handlers), 2)
 
     def test_schedule_row_restore_and_cancel(self):
         import config
@@ -647,16 +648,18 @@ class ReminderCatchupTests(unittest.TestCase):
 
 
 class FakeUser:
-    def __init__(self, uid: int):
+    def __init__(self, uid: int, username: str | None = None, first_name: str | None = None):
         self.id = uid
-        self.username = None
+        self.username = username
+        self.first_name = first_name
 
 
 class FakeMessage:
     """Минимальная заглушка сообщения Telegram для прямого вызова обработчиков."""
 
-    def __init__(self, uid: int, text: str = ""):
-        self.from_user = FakeUser(uid)
+    def __init__(self, uid: int, text: str = "", username: str | None = None,
+                 first_name: str | None = None):
+        self.from_user = FakeUser(uid, username, first_name)
         self.text = text
         self.answers: list[str] = []
         self.edits: list[str] = []
@@ -672,11 +675,24 @@ class FakeMessage:
         self.edit_markups.append(kwargs.get("reply_markup"))
 
 
+class FakeBot:
+    """Заглушка Bot: собирает отправленные сообщения (chat_id, текст) и клавиатуры."""
+
+    def __init__(self):
+        self.sent: list[tuple[int, str]] = []
+        self.sent_markups: list = []
+
+    async def send_message(self, chat_id: int, text: str, **kwargs) -> None:
+        self.sent.append((chat_id, text))
+        self.sent_markups.append(kwargs.get("reply_markup"))
+
+
 class FakeCallback:
     def __init__(self, uid: int, data: str, message: FakeMessage | None = None):
         self.from_user = FakeUser(uid)
         self.data = data
         self.message = message or FakeMessage(uid)
+        self.bot = FakeBot()
         self.answers: list[str] = []
 
     async def answer(self, text: str = "", **kwargs) -> None:
@@ -853,13 +869,13 @@ class TaskCommandsTests(unittest.TestCase):
             try:
                 cfg = Config(tz_name="Europe/Minsk", tz=TZ)  # ALLOWED_USER_IDS пуст
                 first = FakeMessage(1)
-                await main.cmd_start(first, s, cfg)
+                await main.cmd_start(first, s, cfg, FakeBot())
                 self.assertIn("Умный день", first.answers[0])
                 self.assertTrue(await s.is_allowed(1, ()))
 
                 # второй человек в bootstrap-режиме получает отказ и не регистрируется
                 second = FakeMessage(2)
-                await main.cmd_start(second, s, cfg)
+                await main.cmd_start(second, s, cfg, FakeBot())
                 self.assertIn("персональный", second.answers[0])
                 self.assertIn("<code>2</code>", second.answers[0])
                 self.assertFalse(await s.is_allowed(2, ()))
@@ -867,11 +883,11 @@ class TaskCommandsTests(unittest.TestCase):
                 # явный белый список пускает только перечисленных ID
                 cfg2 = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(5,))
                 allowed_user = FakeMessage(5)
-                await main.cmd_start(allowed_user, s, cfg2)
+                await main.cmd_start(allowed_user, s, cfg2, FakeBot())
                 self.assertIn("Умный день", allowed_user.answers[0])
                 self.assertTrue(await s.is_allowed(5, (5,)))
                 stranger = FakeMessage(6)
-                await main.cmd_start(stranger, s, cfg2)
+                await main.cmd_start(stranger, s, cfg2, FakeBot())
                 self.assertIn("персональный", stranger.answers[0])
                 self.assertFalse(await s.is_allowed(6, (5,)))
             finally:
@@ -935,6 +951,157 @@ class TaskCommandsTests(unittest.TestCase):
             finally:
                 await s.close()
                 os.unlink(tmp.name)
+
+        run(go())
+
+
+class AccessControlTests(unittest.TestCase):
+    """Управление доступом без рестарта: /allow, /deny, кнопка «✅ Разрешить доступ»."""
+
+    def _storage(self):
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        s = Storage(tmp.name)
+        return s, tmp.name
+
+    def test_allow_and_deny_commands(self):
+        from aiogram.filters import CommandObject
+        from config import Config
+        main = bot_main
+
+        async def go():
+            s, path = self._storage()
+            await s.open()
+            try:
+                cfg = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,))
+
+                # /allow от не-владельца — отказ
+                m = FakeMessage(2)
+                await main.cmd_allow(m, s, cfg, CommandObject(command="allow", args="777"))
+                self.assertIn("только для владельца", m.answers[0])
+                self.assertFalse(await s.is_allowed(777, (1,)))
+
+                # /allow без аргументов — подсказка формата
+                m = FakeMessage(1)
+                await main.cmd_allow(m, s, cfg, CommandObject(command="allow", args=None))
+                self.assertIn("Формат", m.answers[0])
+
+                # /allow от владельца — доступ открыт, пользователь проходит проверку
+                m = FakeMessage(1)
+                await main.cmd_allow(m, s, cfg, CommandObject(command="allow", args="777"))
+                self.assertIn("✅ Доступ для <code>777</code> открыт", m.answers[0])
+                self.assertTrue(await s.is_allowed(777, (1,)))
+                self.assertIn(777, await s.list_approved())
+
+                # одобренный проходит /start и получает приветствие
+                m = FakeMessage(777, username="tester")
+                await main.cmd_start(m, s, cfg, FakeBot())
+                self.assertIn("Умный день", m.answers[0])
+
+                # /deny от не-владельца — отказ
+                m = FakeMessage(2)
+                await main.cmd_deny(m, s, cfg, CommandObject(command="deny", args="777"))
+                self.assertIn("только для владельца", m.answers[0])
+                self.assertTrue(await s.is_allowed(777, (1,)))
+
+                # /deny от владельца — доступ закрыт
+                m = FakeMessage(1)
+                await main.cmd_deny(m, s, cfg, CommandObject(command="deny", args="777"))
+                self.assertIn("🚫 Доступ для <code>777</code> закрыт", m.answers[0])
+                self.assertFalse(await s.is_allowed(777, (1,)))
+                self.assertNotIn(777, await s.list_approved())
+
+                # /deny не закрывает доступ самому владельцу
+                m = FakeMessage(1)
+                await main.cmd_deny(m, s, cfg, CommandObject(command="deny", args="1"))
+                self.assertIn("это владелец", m.answers[0])
+                self.assertTrue(await s.is_allowed(1, (1,)))
+
+                # /deny для неодобренного — мягкое сообщение
+                m = FakeMessage(1)
+                await main.cmd_deny(m, s, cfg, CommandObject(command="deny", args="888"))
+                self.assertIn("не был одобрен", m.answers[0])
+            finally:
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+    def test_approval_inline_button(self):
+        from config import Config
+        main = bot_main
+
+        async def go():
+            s, path = self._storage()
+            await s.open()
+            try:
+                cfg = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,))
+                bot = FakeBot()
+
+                # незнакомец пишет /start — получает отказ, владелец — запрос с кнопкой
+                stranger = FakeMessage(777, username="tester", first_name="Тест")
+                await main.cmd_start(stranger, s, cfg, bot)
+                self.assertIn("персональный", stranger.answers[0])
+                self.assertEqual(len(bot.sent), 1)
+                chat_id, text = bot.sent[0]
+                self.assertEqual(chat_id, 1)
+                self.assertIn("Запрос доступа", text)
+                self.assertIn("<code>777</code>", text)
+                kb = bot.sent_markups[0]
+                self.assertEqual(kb.inline_keyboard[0][0].callback_data, "allow_user:777")
+
+                # не-владелец нажал кнопку — отказ, доступ не открыт
+                cb = FakeCallback(2, "allow_user:777")
+                await main.on_allow_user(cb, s, cfg)
+                self.assertIn("Только владелец", cb.answers[0])
+                self.assertFalse(await s.is_allowed(777, (1,)))
+
+                # владелец нажал кнопку — доступ открыт, сообщение обновлено, приветствие отправлено
+                cb = FakeCallback(1, "allow_user:777")
+                await main.on_allow_user(cb, s, cfg)
+                self.assertTrue(await s.is_allowed(777, (1,)))
+                self.assertIn("✅ Доступ для <code>777</code> разрешён", cb.message.edits[0])
+                # приветствие ушло одобренному пользователю (через cb.bot)
+                self.assertTrue(any(cid == 777 and "Умный день" in t for cid, t in cb.bot.sent))
+
+                # после /deny доступ снова закрыт — /start даёт отказ
+                await s.revoke_user(777)
+                self.assertFalse(await s.is_allowed(777, (1,)))
+            finally:
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+    def test_is_allowed_sqlite_and_env(self):
+        async def go():
+            s, path = self._storage()
+            await s.open()
+            try:
+                # пустой список + пустая БД: bootstrap — первый получает доступ
+                self.assertFalse(await s.is_allowed(10, ()))
+                await s.add_user(10, "first", "2026-12-30T00:00:00")
+                self.assertTrue(await s.is_allowed(10, ()))
+                self.assertFalse(await s.is_allowed(11, ()))
+
+                # явный список: ID из .env проходит, чужой — нет, одобренный через БД — проходит
+                self.assertTrue(await s.is_allowed(5, (5,)))
+                self.assertFalse(await s.is_allowed(6, (5,)))
+                await s.approve_user(6, "guest", "2026-12-30T00:00:00")
+                self.assertTrue(await s.is_allowed(6, (5,)))
+                self.assertEqual(await s.list_approved(), [6])
+
+                # повторное одобрение не дублирует запись
+                self.assertFalse(await s.approve_user(6, "guest", "2026-12-30T00:00:00"))
+                self.assertEqual(await s.list_approved(), [6])
+
+                # отзыв
+                self.assertTrue(await s.revoke_user(6))
+                self.assertFalse(await s.revoke_user(6))
+                self.assertFalse(await s.is_allowed(6, (5,)))
+            finally:
+                await s.close()
+                os.unlink(path)
 
         run(go())
 

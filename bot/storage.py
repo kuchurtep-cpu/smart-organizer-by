@@ -97,6 +97,11 @@ CREATE TABLE IF NOT EXISTS user_products (
     UNIQUE(user_id, normalized_name)
 );
 CREATE INDEX IF NOT EXISTS idx_user_products_user ON user_products(user_id);
+CREATE TABLE IF NOT EXISTS allowed_users (
+    user_id    INTEGER PRIMARY KEY,
+    username   TEXT,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -138,13 +143,41 @@ class Storage:
             return await cur.fetchone() is not None
 
     async def is_allowed(self, user_id: int, allowed: tuple[int, ...]) -> bool:
+        """Доступ есть, если ID в ALLOWED_USER_IDS (.env) ИЛИ одобрен через /allow (SQLite).
+
+        Если ALLOWED_USER_IDS пуст (bootstrap): доступ только у самого первого
+        зарегистрированного пользователя.
+        """
+        if user_id in allowed:
+            return True
+        async with self.db.execute("SELECT 1 FROM allowed_users WHERE user_id=?", (user_id,)) as cur:
+            if await cur.fetchone() is not None:
+                return True
         if allowed:
-            return user_id in allowed
-        # Белый список пуст (bootstrap): доступ только у самого первого зарегистрированного.
-        # Остальные пользователи, даже если оказались в таблице users, доступа не получают.
+            return False
         async with self.db.execute("SELECT user_id FROM users ORDER BY created_at, rowid LIMIT 1") as cur:
             row = await cur.fetchone()
         return row is not None and row[0] == user_id
+
+    async def approve_user(self, user_id: int, username: str | None, now_iso: str) -> bool:
+        """Одобряет доступ (кнопка «Разрешить» или /allow). True — если это новая запись."""
+        cur = await self.db.execute(
+            "INSERT OR IGNORE INTO allowed_users(user_id, username, created_at) VALUES(?,?,?)",
+            (user_id, username or "", now_iso),
+        )
+        await self.db.commit()
+        return cur.rowcount > 0
+
+    async def revoke_user(self, user_id: int) -> bool:
+        """Закрывает доступ (только /deny). True — если запись была."""
+        cur = await self.db.execute("DELETE FROM allowed_users WHERE user_id=?", (user_id,))
+        await self.db.commit()
+        return cur.rowcount > 0
+
+    async def list_approved(self) -> list[int]:
+        async with self.db.execute("SELECT user_id FROM allowed_users ORDER BY created_at, rowid") as cur:
+            rows = await cur.fetchall()
+        return [int(r[0]) for r in rows]
 
     # --- дела и напоминания ---
 
