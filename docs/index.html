@@ -25,6 +25,7 @@
         <div><b>Умный день</b><small>SMARTLIFE · BY</small></div>
       </div>
       <div class="top-right">
+        <span id="sync-status" class="status" role="status" aria-live="polite" title="" hidden><i></i><span>Синхронизация</span></span>
         <span id="ai-status" class="status status--local" role="status" aria-live="polite" title="Проверка ИИ-бэкенда…"><i></i><span>Локальный разбор</span></span>
         <button id="btn-install" class="icon-btn" type="button" title="Установить приложение на телефон" aria-label="Установить приложение" hidden>📲</button>
         <button id="btn-notify" class="icon-btn" type="button" title="Уведомления браузера" aria-label="Уведомления">🔔</button>
@@ -186,7 +187,7 @@
     <!-- НАСТРОЙКИ -->
     <section id="tab-settings" class="tab-panel" role="tabpanel" hidden>
       <div class="card" id="settings">
-        <div class="card-head"><h2>Профиль и настройки</h2><span class="muted">хранятся только в вашем браузере</span></div>
+        <div class="card-head"><h2>Профиль и настройки</h2><span class="muted">хранятся в вашем браузере (и на сервере синхронизации, если она включена)</span></div>
         <form id="profile-form" class="form-grid" autocomplete="off">
           <label>Имя<input id="pf-name" type="text" maxlength="40" placeholder="Как к вам обращаться"></label>
           <label>Цель<select id="pf-goal"></select></label>
@@ -211,6 +212,24 @@
         <details class="hint-details"><summary>Как считается суточная норма</summary><p class="note">Формула: Миффлин–Сан Жеор × коэффициент активности; похудение — минус 15%, набор — плюс 10%; белок 1,4–1,6 г/кг, жиры 0,9 г/кг, углеводы — остаток. Для беременных, кормящих, подростков и при ИМТ ниже 18,5 дефицит не рассчитывается. Нормы витаминов и минералов — ориентир для взрослых (МР 2.3.1.2432-08, EFSA).</p></details>
       </div>
 
+      <div class="card" id="sync-card">
+        <div class="card-head"><h2>Синхронизация с Telegram</h2><span class="muted">бот — источник истины</span></div>
+        <p class="note" id="sync-desc">Дела, покупки, питание, расходы и «Мои продукты» могут синхронизироваться между этим браузером и Telegram-ботом. Сервер — ваш бот: данные не уходят третьим лицам. Без подключения всё по-прежнему хранится только в браузере.</p>
+        <div class="form-grid">
+          <label>URL сервера синхронизации<input id="sync-url" type="url" inputmode="url" autocomplete="off" placeholder="например, https://пример-бота:8085"></label>
+          <div id="sync-code-wrap">
+            <label>Код привязки<input id="sync-code" type="text" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="6 символов из /link в боте"></label>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="btn-sync-connect" class="primary-btn" type="button">Подключить</button>
+          <button id="btn-sync-now" class="btn" type="button">Синхронизировать сейчас</button>
+          <button id="btn-sync-disconnect" class="btn btn-danger" type="button" hidden>Отключить</button>
+        </div>
+        <p class="note" id="sync-info" hidden></p>
+        <details class="hint-details"><summary>Как это работает</summary><p class="note">Напишите боту команду /link — он выдаст одноразовый код на 10 минут. Введите его здесь и нажмите «Подключить»: приложение получит токен сессии (хранится только в этом браузере) и синхронизируется. Внутри Telegram-мини-приложения вход происходит автоматически по подписи Telegram. Дальше изменения отправляются автоматически (после каждого сохранения, при возврате на вкладку и раз в минуту), а правки, сделанные офлайн, дошлются при первом же соединении. Удалённые записи не «воскресают»: на сервере хранятся отметки об удалении в течение 90 дней. Экспорт JSON не включает токены.</p></details>
+      </div>
+
       <div class="card" id="data-card">
         <div class="card-head"><h2>Мои данные</h2><span class="muted">localStorage этого браузера</span></div>
         <div class="btn-row">
@@ -220,7 +239,7 @@
           <button id="btn-demo" class="btn" type="button">Загрузить демо-данные</button>
           <button id="btn-reset" class="btn btn-danger" type="button">Удалить все данные</button>
         </div>
-        <details class="hint-details"><summary>Как хранятся данные</summary><p class="note">Данные не уходят на сервер и хранятся только в этом браузере. При включённом ИИ-разборе на ваш бэкенд отправляется лишь текст фразы. Токен API в экспорт не попадает. Регулярно делайте экспорт: очистка браузера удалит записи. Перед импортом и удалением приложение само сохраняет резервную копию — её можно вернуть кнопкой «Восстановить копию».</p></details>
+        <details class="hint-details"><summary>Как хранятся данные</summary><p class="note">По умолчанию данные не уходят на сервер и хранятся только в этом браузере. Если включена синхронизация с вашим Telegram-ботом, записи дел, покупок, питания, расходов и «Мои продукты» дополнительно хранятся на сервере этого бота (SQLite на вашем же сервере) и передаются между устройствами. При включённом ИИ-разборе на ваш бэкенд отправляется лишь текст фразы. Токены API и синхронизации в экспорт не попадают. Регулярно делайте экспорт: очистка браузера удалит записи. Перед импортом и удалением приложение само сохраняет резервную копию — её можно вернуть кнопкой «Восстановить копию».</p></details>
       </div>
     </section>
 
@@ -253,6 +272,7 @@
   <script src="./products.js"></script>
   <script src="./core.js"></script>
   <script src="./parser.js"></script>
+  <script src="./sync.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

@@ -237,7 +237,7 @@ class LocalParserTests(unittest.TestCase):
         self.assertEqual(d["items"][0]["source"], "base")
         self.assertEqual(d["calories"], 220)
         self.assertEqual(d["weight_grams"], 200)
-        self.assertEqual(d["protein"], 25.2)  # как в справочнике: 12.6 г на 100 г
+        self.assertEqual(d["protein"], 8.4)  # как в справочнике: 4.2 г на 100 г (варёная, не сухая крупа)
         self.assertEqual(set(d["vitamins"].keys()), {"C", "D", "B12", "iron"})
         self.assertFalse(d["has_ai_estimate"])
         # сырое/сухое — только при явном маркере, по умолчанию готовое
@@ -1246,6 +1246,125 @@ class AccessControlTests(unittest.TestCase):
                 self.assertTrue(await s.revoke_user(6))
                 self.assertFalse(await s.revoke_user(6))
                 self.assertFalse(await s.is_allowed(6, (5,)))
+            finally:
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+
+class RegressionTests(unittest.TestCase):
+    """Регрессии из отчётов о ошибках: суммы с разделителями, /allow после рестарта,
+    переоткрытие закрытых дел, «перекусил», категория «Связь и интернет»."""
+
+    def test_catchup_accepts_naive_time_from_db(self):
+        # время в SQLite — локальное ISO без пояса, now — с поясом (без фикса был бы TypeError)
+        tz = ZoneInfo("Europe/Minsk")
+        now = datetime(2026, 12, 30, 12, 0, tzinfo=tz)
+        rows = [{"id": 1, "remind_at": "2026-12-30T10:00:00"}, {"id": 2, "remind_at": "2026-12-01T10:00:00"}]
+        send, mark = ReminderScheduler("Europe/Minsk").catchup(rows, now, 24)
+        self.assertEqual((send, mark), ([rows[0]], [rows[1]]))
+
+    def test_catchup_restores_reminders_of_approved_users(self):
+        # одобренный через /allow пользователь есть только в SQLite — догон и будущие
+        # напоминания должны восстанавливаться и для него, а не только для ALLOWED_USER_IDS
+        from config import Config
+
+        async def go():
+            tz = ZoneInfo("Europe/Minsk")
+            now = datetime.now(tz)
+            path = os.path.join(tempfile.mkdtemp(), "t.db")
+            storage = Storage(path)
+            await storage.open()
+            sched = ReminderScheduler("Europe/Minsk")
+            sched.start(lambda *args: asyncio.sleep(0))
+            try:
+                await storage.approve_user(2, "tester", now.isoformat())
+                later = (now + timedelta(days=1)).replace(tzinfo=None, microsecond=0).isoformat()
+                task_id = await storage.add_task(2, "тест", later, now.isoformat())
+                await bot_main._catchup(None, storage, sched, Config(allowed_user_ids=(1,), tz=tz))
+                return sched.has_job(task_id)
+            finally:
+                sched.shutdown()
+                await storage.close()
+                os.unlink(path)
+
+        self.assertTrue(run(go()))
+
+    def test_amounts_with_thousand_separators(self):
+        from local_parser import normalize_numbers
+        cases = {
+            "купил хлеб за 1 200 рублей": 1200, "заплатил 1 250,50 за квартиру": 1250.5,
+            "заплатил 1,250.50 за ремонт": 1250.5, "заплатил 1.250,50 за ремонт": 1250.5,
+            "купил диван за 1 200": 1200, "купил молоко за 2,5 и хлеб за 1,2": 3.7,
+            "купил телефон 15 128 гб за 900 рублей": 900, "купил хлеб и молоко за 5 рублей": 5,
+            "купил 2 билета за 30 рублей": 30,
+        }
+        for phrase, expected in cases.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_local(phrase)["amount_byn"], expected)
+        self.assertEqual(normalize_numbers("за 1 200 Транспорт"), "за 1200 Транспорт")
+
+    def test_snack_typo_and_telecom_category(self):
+        # «перекусил» — еда (в отчёте была опечатка «перекусал», и фраза не распознавалась)
+        self.assertEqual(parse_local("Перекусил яблоко")["type"], "food")
+        # интернет/связь — категория «Связь и интернет», а не «Жильё и ЖКХ»
+        d = parse_local("Заплатил 50 рублей за интернет")
+        self.assertEqual(d["type"], "expense")
+        self.assertEqual(d["category"], "Связь и интернет")
+
+    def test_food_with_so_preposition(self):
+        # «со сметаной» — предлог, а не часть названия: раньше терялась гречка
+        d = parse_local("Съел гречку со сметаной 200 г")
+        names = [i["name"] for i in d.get("items", [])]
+        self.assertIn("Гречка варёная", names)
+        self.assertIn("Сметана 15%", names)
+
+    def test_closed_web_task_not_reopened_by_same_sync(self):
+        async def go():
+            path = os.path.join(tempfile.mkdtemp(), "t.db")
+            s = Storage(path)
+            await s.open()
+            try:
+                r = await s.upsert_web_task(1, "w1", "Из веба", "2026-12-28T09:00:00", "2026-12-27T10:00:00")
+                await s.complete_task(1, r["id"])  # закрыли в боте
+                r2 = await s.upsert_web_task(1, "w1", "Из веба", "2026-12-28T09:00:00", "2026-12-27T10:05:00")
+                # без изменений — дело остаётся закрытым
+                self.assertFalse(r2["changed"])
+                self.assertEqual((await s.get_task(1, r["id"]))["done"], 1)
+                # изменение времени — снова активное и с напоминанием
+                r3 = await s.upsert_web_task(1, "w1", "Из веба", "2026-12-28T11:00:00", "2026-12-27T10:10:00")
+                self.assertTrue(r3["changed"])
+                self.assertEqual((await s.get_task(1, r["id"]))["done"], 0)
+            finally:
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+    def test_truncated_sync_does_not_close_missing_tasks(self):
+        # веб-приложение не поместилось в лимит sendData (payload.truncated) —
+        # бот не должен закрывать дела, которых нет в урезанном списке
+        from config import Config
+
+        async def go():
+            path = os.path.join(tempfile.mkdtemp(), "t.db")
+            s = Storage(path)
+            await s.open()
+            try:
+                now = datetime.now(ZoneInfo("Europe/Minsk"))
+                payload = {"type": "sync", "truncated": True,
+                           "tasks": [{"id": "w-keep", "title": "Актуальное", "reminderAt": None}]}
+                note = await bot_main._sync_web_tasks(payload, 1, s, Config(tz=now.tzinfo), None, now)
+                active = await s.list_tasks(1, done=0)
+                titles = [r["title"] for r in active]
+                self.assertIn("Актуальное", titles)
+                # старый веб-список без truncation — закрывается как прежде
+                payload2 = {"type": "sync", "tasks": [{"id": "w-keep", "title": "Актуальное", "reminderAt": None}]}
+                stale = await s.add_task(1, "Старое из веба", None, now.isoformat(), source="web", web_id="w-stale")
+                await bot_main._sync_web_tasks(payload2, 1, s, Config(tz=now.tzinfo), None, now)
+                self.assertEqual((await s.get_task(1, stale))["done"], 1)
+                self.assertTrue(note)
             finally:
                 await s.close()
                 os.unlink(path)

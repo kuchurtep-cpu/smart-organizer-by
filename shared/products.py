@@ -343,8 +343,9 @@ def parse_food_phrase(text: str, products: list[dict[str, Any]]) -> tuple[list[d
     for part in parts:
         info = match_product_info(part, products)
         whole = bool(info and info["alias_tokens"] >= content_token_count(part))
-        if not whole and re.search(r"\s+с\s+", part, re.IGNORECASE):
-            for sub in re.split(r"\s+с\s+", part, flags=re.IGNORECASE):
+        if not whole and re.search(r"\s+со?\s+", part, re.IGNORECASE):
+            # «со сметаной», «с салата» — союз «с/со» не часть названия продукта
+            for sub in re.split(r"\s+со?\s+", part, flags=re.IGNORECASE):
                 parse_segment(sub)
         else:
             parse_segment(part)

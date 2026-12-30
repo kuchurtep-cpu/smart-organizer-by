@@ -28,7 +28,7 @@ STORES = ["Евроопт", "Копеечка", "Доброном", "Санта"
 
 EXPENSE_WORDS = re.compile(r"(купил|купила|купили|потратил|потратила|заплатил|заплатила|оплатил|оплатила)")
 SHOPPING_WORDS = re.compile(r"(купить|надо (?:купить|взять)|в список|в покупки|добавь)")
-FOOD_WORDS = re.compile(r"(съел|съела|съели|выпил|выпила|ел|ела|пила|завтракал|обедал|ужинал|перекусал)")
+FOOD_WORDS = re.compile(r"(съел|съела|съели|выпил|выпила|ел|ела|пила|завтракал|обедал|ужинал|перекусил)")
 TASK_WORDS = re.compile(r"(напомни|не забыть|позвонить|встреча|записаться|проверить|нужно)")
 
 CATEGORY_HINTS = [
@@ -37,7 +37,8 @@ CATEGORY_HINTS = [
       "простор", "green", "белмаркет", "остров", "мила", "рублёвск", "соседи", "хит!"), "Продукты"),
     (("такси", "автобус", "метро", "бензин", "заправк", "парковк"), "Транспорт"),
     (("аптек", "лекарств", "таблетк", "витамин"), "Здоровье и аптека"),
-    ((" ЖКХ", "коммунал", "квартплат", "свет", "интернет", "мобильн", "связь"), "Жильё и ЖКХ"),
+    (("связь", "интернет", "мобильн", "мтс", "лайф", "life", "тариф", "сим-карт"), "Связь и интернет"),
+    (("жкх", "коммунал", "квартплат", "свет", "водоканал", "отоплен"), "Жильё и ЖКХ"),
     (("одежд", "обувь", "ботинки", "куртк"), "Одежда и обувь"),
     (("развлеч", "кино", "театр", "концерт", "игр"), "Развлечения"),
     (("быт", "хозяйств", "моющ", "губк", "тетрад"), "Быт и товары"),
@@ -81,12 +82,62 @@ _EXPENSE_NOUN = re.compile(
     r"(?<![а-яa-z])(такси|метро|автобус|маршрутк[а-я]*|бензин|заправк[а-я]*|парковк[а-я]*|"
     r"кафе|ресторан|доставк[а-я]*|аптек[а-я]*|лекарств[а-я]*|кино|театр|концерт)(?![а-яa-z])"
 )
+# Количество и единицы в списке покупок — те же правила, что parseShopping в docs/parser.js.
+# Проценты жирности не трогаем: после «2,5» идёт «%», а не единица измерения,
+# поэтому «молоко 2,5%» остаётся названием, а не количеством.
+_QTY_UNIT_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(л|литр(?:ов|а)?|мл|кг|г|гр|шт[а-я]*|штук[а-я]*|уп[а-я]*|упаков[а-я]*|"
+    r"пач[а-я]*|пакет[а-я]*|бутыл[а-я]*|банк[а-я]*)(?![а-яa-z])",
+    re.IGNORECASE,
+)
 _DATE_WORDS = {"сегодня": 0, "вчера": -1, "позавчера": -2}
+
+# Разделители тысяч: те же правила, что в docs/parser.js (normalizeNumbers)
+_COMMA_THOUSANDS_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+\.\d{1,2}(?!\d)")
+_DOT_THOUSANDS_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:\.\d{3})+,\d{1,2}(?!\d)")
+_SPACE_THOUSANDS_RE = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?(?!\d)")
+_NOT_UNIT_RE = re.compile(r"\s*(?:%|(?:кг|г|гр|гб|л|литр[а-я]*|мл|шт[а-я]*)(?![а-яa-z]))", re.IGNORECASE)
+_MONEY_AFTER_RE = re.compile(r"\s*(?:руб|р(?![а-яa-z])|бел|byn|₽)", re.IGNORECASE)
+_MONEY_BEFORE_RE = re.compile(
+    r"(?:^|[^а-яёa-z])(?:за|на|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|цена|стоит|стоило|"
+    r"вышло|обошлось|всего|итого|чек)\s*:?\s*$", re.IGNORECASE
+)
+# Часть фразы, которая заканчивается суммой: «хлеб за 1,2», «такси 5 руб»
+_PART_AMOUNT_RE = re.compile(
+    r"(?:(?<![а-яa-z])за\s+\d+(?:[.,]\d{1,2})?(?:\s*(?:руб[а-я]*|р\.?|byn))?|\d+(?:[.,]\d{1,2})?\s*(?:руб[а-я]*|р\.?|byn))"
+    r"(?:\s*\d{1,2}\s*коп[а-я]*)?\s*[.!]?\s*$", re.IGNORECASE
+)
+
+
+def normalize_numbers(text: str) -> str:
+    """«1 200», «1,250.50», «1.250,50» -> число без разделителей тысяч."""
+    text = _COMMA_THOUSANDS_RE.sub(lambda m: m.group(0).replace(",", ""), text)
+    text = _DOT_THOUSANDS_RE.sub(lambda m: m.group(0).replace(".", ""), text)
+
+    def join(m: re.Match) -> str:
+        before, after, num = m.string[:m.start()], m.string[m.end():], m.group(0)
+        is_money = not _NOT_UNIT_RE.match(after) and bool(
+            "," in num or "." in num or _MONEY_AFTER_RE.match(after) or _MONEY_BEFORE_RE.search(before)
+        )
+        return re.sub(r"[ \u00a0\u202f]", "", num) if is_money else num
+
+    return _SPACE_THOUSANDS_RE.sub(join, text)
+
+
+def _sum_parts(text: str) -> float | None:
+    """«молоко за 2,5 и хлеб за 1,2»: сумма в каждой части -> общий итог. Иначе None."""
+    found = []
+    for part in re.split(r"\s+и\s+|\s*;\s*|,(?!\d)\s*", normalize_numbers(text).replace("₽", " руб ")):
+        m = _PART_AMOUNT_RE.search(part)
+        value = _amount(m.group(0)) if m else None
+        if value is not None:
+            found.append(value)
+    return round(sum(found), 2) if len(found) > 1 else None
 
 
 def _amount(text: str) -> float | None:
     """Сумма в BYN из фразы (единицы веса/количества суммой не считаются)."""
-    s = text.replace("₽", " руб ")
+    s = normalize_numbers(text).replace("₽", " руб ")
     m = _RUB_KOP_RE.search(s)
     if m:
         try:
@@ -140,6 +191,41 @@ def _store(text: str) -> str | None:
         if any(a in low for a in aliases):
             return name
     return None
+
+
+def _unit_norm(u: str) -> str:
+    """Сырой хвост единицы («литров», «штук», «упаковка») -> каноническое имя, как в docs/parser.js."""
+    u = u.lower()
+    if u.startswith("мл"):
+        return "мл"
+    if u.startswith("л"):
+        return "л"
+    if u.startswith("кг"):
+        return "кг"
+    if u.startswith("г") or u.startswith("гр"):
+        return "г"
+    if u.startswith("уп"):
+        return "упак"
+    if u.startswith("пач"):
+        return "пач"
+    if u.startswith("пакет"):
+        return "пакет"
+    if u.startswith("бут"):
+        return "бут"
+    if u.startswith("банк"):
+        return "банк"
+    return "шт"
+
+
+def _shopping_item(part: str) -> dict[str, Any]:
+    """«яйца 10 шт» -> {"name": "Яйца", "qty": 10.0, "unit": "шт"}; «молоко 2,5%» -> qty=1, шт."""
+    m = _QTY_UNIT_RE.search(part)
+    if not m:
+        return {"name": part.title(), "qty": 1.0, "unit": "шт"}
+    qty = float(m.group(1).replace(",", "."))
+    name = (part[:m.start()] + " " + part[m.end():])
+    name = re.sub(r"\s+", " ", name).strip(" .,;") or part.title()
+    return {"name": name.title(), "qty": qty, "unit": _unit_norm(m.group(2))}
 
 
 def _category(text: str) -> str:
@@ -290,7 +376,7 @@ def parse_local(text: str, now: datetime | None = None,
     # «Купить молоко за 5 рублей» — это список покупок, а не расход
     if expense_hit and not (shop_intent and not EXPENSE_WORDS.search(low) and "потрат" not in low):
         base["type"] = "expense"
-        base["amount_byn"] = amount
+        base["amount_byn"] = _sum_parts(text) or amount
         base["store"] = _store(text)
         base["category"] = _category(text)
         base["date"] = _extract_date(text, now)
@@ -315,7 +401,7 @@ def parse_local(text: str, now: datetime | None = None,
         body = re.sub(r"^(добавь\s+)?(в\s+список|в\s+покупки)?\s*(купить|надо\s+купить|надо\s+взять)?[:\s]*", "", low)
         # Запятая внутри числа («молоко 2,5%») — не разделитель списка
         parts = [p.strip(" .,;") for p in re.split(r"[,;](?!\d)|\bи\b", body) if p.strip(" .,;")]
-        base["items"] = [{"name": p.title(), "qty": 1.0, "unit": "шт"} for p in parts[:20] if p]
+        base["items"] = [_shopping_item(p) for p in parts[:20] if p]
         if not base["items"]:
             base["items"] = [{"name": text.strip().title(), "qty": 1.0, "unit": "шт"}]
         return base

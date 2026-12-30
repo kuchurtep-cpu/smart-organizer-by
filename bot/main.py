@@ -26,6 +26,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject, CommandStart
+from aiohttp import web
 from aiogram.types import (
     CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, KeyboardButton, Message,
     ReplyKeyboardMarkup, WebAppInfo,
@@ -33,8 +34,11 @@ from aiogram.types import (
 
 from ai_bridge import parse_phrase
 from config import Config, get_config
+from local_parser import normalize_numbers
 from reminders import ReminderScheduler
 from storage import Storage, fmt_byn, now_local_iso
+from sync import SyncService
+from sync_api import create_app, make_pair_code
 
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
@@ -216,6 +220,24 @@ async def cmd_app(message: Message, storage: Storage, cfg: Config) -> None:
         await message.answer("⚠️ APP_URL не задан в bot/.env — ссылка на приложение недоступна.")
         return
     await message.answer(_app_html(cfg), reply_markup=_app_keyboard(cfg))
+
+
+# --- привязка устройства веб-приложения к синхронизации ---
+
+@router.message(Command("link"))
+async def cmd_link(message: Message, storage: Storage, cfg: Config) -> None:
+    """Код одноразовой привязки: PWA (Настройки → Синхронизация) обменивает его на токен сессии."""
+    if not await _check_access(message, storage, cfg):
+        return
+    code = make_pair_code()
+    await storage.create_pair_code(message.from_user.id, code, now_local_iso(cfg.tz), ttl_min=10)
+    await message.answer(
+        "🔗 <b>Код привязки устройства</b>\n\n"
+        f"Код: <code>{code}</code> (действует 10 минут, одноразовый).\n\n"
+        "Откройте приложение «Умный день» → Настройки → «Синхронизация с Telegram» → "
+        "введите код и нажмите «Подключить». После этого дела, покупки, питание, расходы "
+        "и «Мои продукты» будут автоматически синхронизироваться между ботом и приложением."
+    )
 
 
 # --- управление доступом (только для владельца; работает без рестарта) ---
@@ -434,11 +456,14 @@ async def _sync_web_tasks(payload: dict, user_id: int, storage: Storage, cfg: Co
                              {"id": task_id, "title": t["title"], "remind_at": t["remind_at"]}):
                 scheduled += 1
 
-    closed_rows = await storage.complete_web_tasks_except(user_id, [t["id"] for t in tasks])
-    for row in closed_rows:
-        if sched is not None and hasattr(sched, "cancel"):
-            sched.cancel(row["id"])
-        closed += 1
+    # Если веб-приложение урезало список из-за лимита sendData — не закрываем ничего:
+    # «дело не пришло» в этом случае не значит «дело удалено».
+    if not payload.get("truncated"):
+        closed_rows = await storage.complete_web_tasks_except(user_id, [t["id"] for t in tasks])
+        for row in closed_rows:
+            if sched is not None and hasattr(sched, "cancel"):
+                sched.cancel(row["id"])
+            closed += 1
 
     if not (added or updated or closed):
         note = f"✅ Дела из приложения синхронизированы (без изменений), активных: {len(tasks)}."
@@ -945,7 +970,8 @@ async def cmd_spent(message: Message, storage: Storage, cfg: Config, command: Co
     if not command.args:
         await message.answer("Формат: /spent &lt;сумма&gt; [категория], например /spent 12,50 Транспорт")
         return
-    parts = command.args.strip().split()
+    # «за» подсказывает разбору, что число с пробелом («1 200») — это сумма
+    parts = normalize_numbers("за " + command.args.strip()).split()[1:]
     amount = _positive_amount(parts[0].replace(",", "."))
     if amount is None:
         await message.answer("Не понял сумму — нужно положительное число. Пример: /spent 12,50 Транспорт")
@@ -1017,7 +1043,8 @@ async def _catchup(bot: Bot, storage: Storage, sched: ReminderScheduler, cfg: Co
     """При старте: догоняет пропущенные напоминания (не старше CATCHUP_HOURS)
     и заново ставит будущие (APScheduler-задачи после рестарта в памяти пусты)."""
     if cfg.allowed_user_ids:
-        user_ids = list(cfg.allowed_user_ids)
+        # ID из .env плюс одобренные через /allow (они есть только в SQLite)
+        user_ids = list(dict.fromkeys([*cfg.allowed_user_ids, *await storage.list_approved()]))
     else:
         async with storage.db.execute("SELECT DISTINCT user_id FROM users") as cur:
             user_ids = [row[0] for row in await cur.fetchall()]
@@ -1055,6 +1082,30 @@ async def main() -> None:
     sched = ReminderScheduler(cfg.tz_name)
     bot = Bot(cfg.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 
+    async def on_task_changed(user_id: int, task_id: int, title: str,
+                              remind_at: str | None, done: bool) -> None:
+        """Из дело изменилось в приложении: перепланировать/снять напоминание в Telegram."""
+        if sched is None:
+            return
+        if done or not remind_at:
+            sched.cancel(task_id)
+            return
+        try:
+            dt = datetime.fromisoformat(remind_at)
+        except (TypeError, ValueError):
+            return
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=cfg.tz)
+        sched.schedule(user_id, task_id, title, dt)
+
+    sync_service = SyncService(storage, cfg.tz, on_task_changed=on_task_changed)
+    sync_app = create_app(storage, cfg, sync_service)
+    runner = web.AppRunner(sync_app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", cfg.sync_port)
+    await site.start()
+    log.info("Sync API запущен на порту %s (CORS: %s)", cfg.sync_port, cfg.sync_cors)
+
     dp = Dispatcher()
     dp["cfg"] = cfg
     dp["storage"] = storage
@@ -1070,6 +1121,7 @@ async def main() -> None:
     try:
         await dp.start_polling(bot)
     finally:
+        await runner.cleanup()
         sched.shutdown()
         await storage.close()
 

@@ -29,6 +29,8 @@ class Config:
     parse_timeout: float = 20.0
     catchup_hours: float = 24.0    # догонять пропущенные напоминания не старше этого
     app_url: str = ""              # публичная ссылка на PWA (GitHub Pages) для /app, /start, /help
+    sync_port: int = 8085          # порт Sync API (синхронизация бот <-> PWA) внутри процесса бота
+    sync_cors: str = "*"           # разрешённые Origin через запятую (для прода — origin GitHub Pages)
     tz: ZoneInfo = field(default_factory=lambda: ZoneInfo("Europe/Minsk"))
 
 
@@ -58,8 +60,19 @@ def _float_env(name: str, default: float) -> float:
     return value if value > 0 else default
 
 
+def _int_env(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        return default
+    return value if value > 0 and value < 65536 else default
+
+
 def get_config() -> Config:
-    tz_name = os.getenv("TZ", "Europe/Minsk").strip() or "Europe/Minsk"
+    # BOT_TZ важнее TZ: системная TZ на Linux-сервере обычно UTC, и без приоритета
+    # бот начал бы слать напоминания не по минскому времени.
+    tz_name = (os.getenv("BOT_TZ", "").strip() or os.getenv("TZ", "").strip() or "Europe/Minsk")
     try:
         tz = ZoneInfo(tz_name)
     except Exception:
@@ -79,4 +92,6 @@ def get_config() -> Config:
         parse_timeout=_float_env("PARSE_TIMEOUT_SECONDS", 20.0),
         catchup_hours=_float_env("CATCHUP_HOURS", 24.0),
         app_url=os.getenv("APP_URL", "").strip().rstrip("/"),
+        sync_port=_int_env("SYNC_PORT", 8085),
+        sync_cors=os.getenv("SYNC_CORS_ORIGINS", "").strip() or "*",
     )

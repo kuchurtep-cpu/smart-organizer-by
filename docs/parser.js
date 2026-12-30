@@ -183,10 +183,37 @@
   }
 
   /* ---------- Деньги ---------- */
+  /* «1 200», «1,250.50», «1.250,50» -> число без разделителей тысяч.
+   * Пробел убираем только там, где это точно сумма (есть копейки, валюта или слово перед числом):
+   * «iPhone 15 128 гб» склеивать нельзя. */
+  var NOT_UNIT = /^\s*(?:%|(?:кг|г|гр|гб|л|литр[а-я]*|мл|шт[а-я]*)(?![а-яa-z]))/i;
+  var MONEY_AFTER = /^\s*(?:руб|р(?![а-яa-z])|бел|byn|₽)/i;
+  var MONEY_BEFORE = /(?:^|[^а-яёa-z])(?:за|на|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|цена|стоит|стоило|вышло|обошлось|всего|итого|чек)\s*:?\s*$/i;
+  function normalizeNumbers(text) {
+    return String(text || '')
+      .replace(/(^|[^\d.,])(\d{1,3}(?:,\d{3})+\.\d{1,2})(?!\d)/g, function (_, p, n) { return p + n.replace(/,/g, ''); })
+      .replace(/(^|[^\d.,])(\d{1,3}(?:\.\d{3})+,\d{1,2})(?!\d)/g, function (_, p, n) { return p + n.replace(/\./g, ''); })
+      .replace(/(^|[^\d.,])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?)(?!\d)/g, function (all, p, n, offset, str) {
+        var before = str.slice(0, offset + p.length), after = str.slice(offset + all.length);
+        var isMoney = !NOT_UNIT.test(after) && (/[.,]/.test(n) || MONEY_AFTER.test(after) || MONEY_BEFORE.test(before));
+        return isMoney ? p + n.replace(/[ \u00a0\u202f]/g, '') : all;
+      });
+  }
+  /* «молоко за 2,5 и хлеб за 1,2»: сумма в каждой части -> общий итог. Иначе null. */
+  var PART_AMOUNT = /(?:(?<![а-яa-z])за\s+\d+(?:[.,]\d{1,2})?(?:\s*(?:руб[а-я]*|р\.?|byn))?|\d+(?:[.,]\d{1,2})?\s*(?:руб[а-я]*|р\.?|byn))(?:\s*\d{1,2}\s*коп[а-я]*)?\s*[.!]?\s*$/;
+  function sumParts(text) {
+    var found = [];
+    norm(normalizeNumbers(text)).replace(/₽/g, ' руб ').split(/\s+и\s+|\s*;\s*|,(?!\d)\s*/).forEach(function (part) {
+      var m = part.match(PART_AMOUNT), money = m && extractMoney(m[0]);
+      if (money) found.push({ kop: money.kop, raw: m[0].trim() });
+    });
+    if (found.length < 2) return null;
+    return { kop: found.reduce(function (a, x) { return a + x.kop; }, 0), raws: found.map(function (x) { return x.raw; }) };
+  }
   /* Сумма из фразы. Числа с единицами количества/веса («2 кг», «2 л», «2,5%») суммой не считаются;
    * «2 руб 50 коп» -> 2.5; «Купил молоко 2 л за 5 рублей» -> 5 (а не 2). */
   function extractMoney(text) {
-    var s = norm(text).replace(/₽/g, ' руб ').replace(/\s+/g, ' ');
+    var s = norm(normalizeNumbers(text)).replace(/₽/g, ' руб ').replace(/\s+/g, ' ');
     var m = s.match(/(\d+)\s*(?:руб[а-я]*|р\.?|бр)\s*(\d{1,2})\s*(?:коп[а-я]*|к\.?)(?![а-я])/);
     if (m) return { kop: CORE.toKop(m[1] + '.' + ((m[2] + '00').slice(0, 2))), raw: m[0] };
     var patterns = [
@@ -415,7 +442,10 @@
     var money = extractMoney(text);
     var store = CORE.findStore(text);
     var s = ' ' + norm(text) + ' ';
+    var parts = sumParts(text);
+    if (parts) money = { kop: parts.kop, raw: parts.raws[0] };
     var t = money ? s.replace(money.raw, ' ') : s;
+    if (parts) parts.raws.slice(1).forEach(function (raw) { t = t.replace(raw, ' '); });
     if (store) t = stripStoreCores(t, store);
     var title = cleanTitle(t);
     if (!title) title = store && store !== 'Другой' ? 'Покупка' : 'Расход';
@@ -431,7 +461,7 @@
     now = now instanceof Date ? now : new Date();
     opts = opts || {};
     var products = opts.products || PRODUCTS.products;
-    var raw = String(text || '').trim();
+    var raw = normalizeNumbers(String(text || '').trim());
     if (!raw) return null;
     var s = norm(raw), store = CORE.findStore(raw);
 

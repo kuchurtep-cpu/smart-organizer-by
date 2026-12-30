@@ -15,7 +15,8 @@
     return {
       version: 1, profile: Object.assign({}, C.DEFAULT_PROFILE),
       tasks: [], shopping: [], meals: [], expenses: [], weights: [], priceHistory: [], myProducts: [],
-      settings: { backendUrl: 'http://localhost:8000', aiEnabled: false, apiToken: '', lastExportAt: '' }
+      settings: { backendUrl: 'http://localhost:8000', aiEnabled: false, apiToken: '', lastExportAt: '' },
+      sync: { url: '', token: '', userId: 0, rev: 0, profileRev: 0, fp: {}, profileHash: '', lastSyncAt: '' }
     };
   }
   function loadState() {
@@ -27,6 +28,7 @@
       if (!s || typeof s !== 'object') return base;
       base.profile = Object.assign(base.profile, s.profile || {});
       base.settings = Object.assign(base.settings, s.settings || {});
+      if (s.sync && typeof s.sync === 'object') base.sync = Object.assign(base.sync, s.sync);
       ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory', 'myProducts'].forEach(function (k) {
         if (Array.isArray(s[k])) base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; });
       });
@@ -42,6 +44,7 @@
   function save() {
     try { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
     catch (e) { toast('Не удалось сохранить: хранилище браузера переполнено или недоступно', 'err', 6000); }
+    if (window.SLA_SYNC) SLA_SYNC.onLocalChange(); // локально сохранили — отправим изменения на сервер синхронизации
   }
   function todayKey() { return C.dateKey(new Date()); }
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -844,9 +847,14 @@
   /* ================= Данные: экспорт, импорт, демо, сброс ================= */
   var BACKUP_KEY = 'smartlife_by_backup';
   function stateForExport() {
-    // Токен API в файл не попадает: экспорт можно безопасно пересылать и хранить в облаке
+    // Токен API и токен синхронизации в файл не попадают: экспорт можно безопасно пересылать и хранить в облаке.
+    // Rev/отпечатки сбрасываем: после импорта на новом устройстве будет полный снимок с сервера.
     var copy = JSON.parse(JSON.stringify(state));
     if (copy && copy.settings) { copy.settings.apiToken = ''; }
+    if (copy && copy.sync) {
+      copy.sync.token = ''; copy.sync.rev = 0; copy.sync.profileRev = 0;
+      copy.sync.fp = {}; copy.sync.profileHash = ''; copy.sync.lastSyncAt = '';
+    }
     return copy;
   }
   function exportData() {
@@ -881,6 +889,7 @@
     var base = freshState();
     base.profile = Object.assign(base.profile, s.profile || {});
     base.settings = Object.assign(base.settings, s.settings || {});
+    if (s.sync && typeof s.sync === 'object') base.sync = Object.assign(base.sync, s.sync);
     ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory', 'myProducts'].forEach(function (k) {
       if (Array.isArray(s[k])) {
         base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; }).map(function (x) { return x.id ? x : Object.assign({ id: uid() }, x); });
@@ -970,8 +979,8 @@
         state.meals.push({ id: uid(), mealType: mp[1], at: mp[2], title: r.title, items: r.items, estimate: false, source: 'demo' });
       }
     });
+    // Демо-вес добавляем в график, но НЕ подменяем текущий вес профиля и бюджет пользователя
     state.weights.push({ at: daysAgo(10, 8, 0), kg: 81.2 }, { at: daysAgo(5, 8, 0), kg: 80.8 }, { at: daysAgo(1, 8, 0), kg: 80.4 });
-    state.profile.weight = 80.4;
     if (!String(state.profile.monthlyBudget || '').trim()) state.profile.monthlyBudget = '1800';
     ui.foodDate = tk; ui.finMonth = C.monthKey(now);
     save(); fillSettingsForm(); renderAll(); switchTab('today');
@@ -1409,7 +1418,8 @@
   }
   function updateToBotBtn() {
     var b = $('#btn-to-bot'); if (!b) return;
-    b.hidden = !tgWebApp();
+    // При настроенной синхронизации разовая отправка sendData не нужна — данные уходят сами.
+    b.hidden = !tgWebApp() || !!(window.SLA_SYNC && SLA_SYNC.connected());
   }
   function initTelegram() {
     var inside = false;
@@ -1423,6 +1433,7 @@
         if (tg) { if (typeof tg.ready === 'function') tg.ready(); if (typeof tg.expand === 'function') tg.expand(); }
       } catch (e) {}
       updateToBotBtn();
+      if (window.SLA_SYNC) SLA_SYNC.tryTelegramAuth(); // авто-вход в синхронизацию по подписи initData
       if (pending) renderPreview();
     };
     if (window.Telegram && window.Telegram.WebApp) { onReady(); return; }
@@ -1458,26 +1469,37 @@
       return at - bt;
     });
     var payload = { type: 'sync', day: day, meals: meals, tasks: tasks };
+    // Telegram WebApp.sendData ограничен 4096 БАЙТАМИ (кириллица — 2 байта на символ,
+    // поэтому считаем именно байты, а не символы). При переполнении урезаем хвост
+    // и помечаем payload.truncated: бот тогда НЕ закрывает дела, которых нет в списке.
+    function byteLen(s) {
+      if (window.TextEncoder) return new TextEncoder().encode(s).length;
+      return encodeURIComponent(s).replace(/%[A-Fa-f0-9]{2}/g, 'x').length; // запасной путь: 1 символ = 1 байт
+    }
     var raw = JSON.stringify(payload);
-    // Telegram WebApp.sendData ограничен 4096 байтами: при переполнении аккуратно урезаем хвост.
-    if (raw.length > 4000) {
+    var truncated = false;
+    if (byteLen(raw) > 3900) {
+      truncated = true;
       payload.meals = meals.slice(0, 30);
       payload.tasks = tasks.slice(0, 50);
       raw = JSON.stringify(payload);
-      while (raw.length > 4000 && (payload.meals.length || payload.tasks.length)) {
+      while (byteLen(raw) > 3900 && (payload.meals.length || payload.tasks.length)) {
         if (payload.meals.length) payload.meals.pop(); else payload.tasks.pop();
         raw = JSON.stringify(payload);
       }
+      payload.truncated = true;
+      raw = JSON.stringify(payload);
     }
     try {
       tg.sendData(raw);
       var parts = [];
-      if (tasks.length) {
-        var withRem = tasks.filter(function (t) { return t.reminderAt; }).length;
-        parts.push('дел — ' + tasks.length + (withRem ? ' (с напоминанием ' + withRem + ')' : ''));
+      if (payload.tasks.length) {
+        var withRem = payload.tasks.filter(function (t) { return t.reminderAt; }).length;
+        parts.push('дел — ' + payload.tasks.length + (withRem ? ' (с напоминанием ' + withRem + ')' : ''));
       }
-      if (meals.length) parts.push('записей о питании за сегодня — ' + meals.length);
+      if (payload.meals.length) parts.push('записей о питании за сегодня — ' + payload.meals.length);
       toast(parts.length ? 'Отправлено боту: ' + parts.join(', ') : 'Отправлено боту: ping (активных дел и записей о питании нет)', 'ok', 4500);
+      if (truncated) toast('Список был длинным — боту отправлена часть записей, остальное не синхронизировано', 'warn', 6000);
     } catch (e) { toast('Не удалось отправить данные боту', 'err'); }
   }
 
@@ -1543,7 +1565,7 @@
   function fireReminder(t) {
     try {
       if ('Notification' in window && Notification.permission === 'granted') {
-        var n = new Notification('⏰ ' + t.title, { body: 'Напоминание · Умный день', tag: 'sla-' + t.id, icon: './icon.svg' });
+        var n = new Notification('⏰ ' + t.title, { body: 'Напоминание · Умный день', tag: 'sla-' + t.id, icon: './icon-192.png' });
         n.onclick = function () { try { window.focus(); } catch (e) {} try { n.close(); } catch (e) {} };
       }
     } catch (e) {}
@@ -1798,6 +1820,17 @@
     var ib = $('#btn-ics'); if (ib) ib.addEventListener('click', exportICS);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) { tickReminders(); } });
     window.addEventListener('online', refreshAiStatus);
+    // Другая вкладка сохранила данные: перечитываем, чтобы не затереть их своими старыми
+    window.addEventListener('storage', syncFromStorage);
+  }
+
+  function syncFromStorage(e) {
+    if (e.key !== LS_KEY && e.key !== null) return;
+    var before = JSON.stringify([state.profile, state.settings]);
+    state = loadState();
+    // Форму настроек перезаполняем только если они изменились, чтобы не стирать набранное
+    if (JSON.stringify([state.profile, state.settings]) !== before) fillSettingsForm();
+    renderAll();
   }
 
   /* Обновление PWA: когда новый Service Worker берёт управление, показываем
@@ -1854,6 +1887,24 @@
     tickReminders();
     setInterval(tickReminders, 15000);
     initSW();
+    initSync();
+  }
+
+  /* --- синхронизация с Telegram-ботом (sync.js) --- */
+  function initSync() {
+    if (!window.SLA_SYNC) return;
+    SLA_SYNC.start({
+      getState: function () { return state; },
+      toast: toast,
+      // Сервер прислал изменения: состояние уже обновлено модулем — сохраняем и перерисовываем.
+      commit: function (st2, meta) {
+        save();
+        renderAll();
+        if (meta && meta.profileChanged) fillSettingsForm();
+        updateToBotBtn();
+      },
+      onStatusChange: updateToBotBtn
+    });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

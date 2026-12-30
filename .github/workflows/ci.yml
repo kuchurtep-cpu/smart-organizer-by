@@ -28,12 +28,15 @@ jobs:
           node --check docs/core.js
           node --check docs/products.js
           node --check docs/parser.js
+          node --check docs/sync.js
           node --check docs/app.js
           node --check docs/sw.js
       - name: Справочник docs/products.js синхронен с data/products_base.json
         run: node scripts/build-products.mjs --check
-      - name: Тесты JS (50 тестов)
+      - name: Тесты JS (76 тестов)
         run: node tests/core.test.js
+      - name: Паритет веб-парсера (фикстуры tests/parity)
+        run: node tests/parity/run_web.js
 
   backend:
     name: Тесты бэкенда (FastAPI, ИИ замокан)
@@ -64,8 +67,12 @@ jobs:
           cache-dependency-path: bot/requirements.txt
       - name: Установка зависимостей
         run: pip install -r bot/requirements.txt
-      - name: Тесты бота (34 теста)
+      - name: Тесты бота (56 тестов)
         run: python tests/test_bot.py
+      - name: Тесты синхронизации бот↔PWA
+        run: python tests/test_sync.py
+      - name: Паритет бота с веб-фикстурами (tests/parity)
+        run: python tests/test_parity.py
 
   sw-cache:
     name: Проверка версии кэша service worker
