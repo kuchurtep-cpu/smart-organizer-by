@@ -174,70 +174,34 @@
     var t = C.sumMeals(state.meals, tk), norms = C.calcNutrition(state.profile);
     var spent = C.sumExpenses(state.expenses, tk), limit = C.dailyBudgetKop(state.profile, now);
     var mk = C.monthStats(state.expenses, state.profile, C.monthKey(now));
-    var activeTasks = state.tasks.filter(function (x) { return !x.done; }).length;
-    var doneToday = state.tasks.filter(function (x) { return x.done && x.doneAt && C.dateKey(x.doneAt) === tk; }).length;
-    var shopSum = state.shopping.reduce(function (a, x) { return a + (x.estKop || 0); }, 0);
 
     var html = '';
-    var lastExport = state.settings.lastExportAt ? new Date(state.settings.lastExportAt).getTime() : 0;
-    var backupDue = hasAnyData() && (!lastExport || (Date.now() - lastExport) > 14 * 24 * 60 * 60 * 1000);
-    if (!hasAnyData()) {
-      html += '<div class="dash-card dash-card--start"><div class="dash-title"><span>С чего начать</span><span>✨</span></div>';
-      html += '<div class="dash-sub">Пока пусто. Загрузите демо-данные, чтобы осмотреться, или сразу запишите первую фразу в умном вводе.</div>';
-      html += '<div class="btn-row"><button class="btn btn--sm" type="button" data-action="load-demo">Загрузить демо-данные</button><button class="btn btn--sm" type="button" data-action="goto" data-tab="settings">Настроить профиль</button></div></div>';
-    } else if (backupDue) {
-      html += '<div class="dash-card dash-card--start"><div class="dash-title"><span>Резервная копия</span><span>💾</span></div>';
-      html += '<div class="dash-sub">Данные хранятся только в этом браузере. Давно не делали экспорт — сохраните JSON-файл.</div>';
-      html += '<div class="btn-row"><button class="btn btn--sm" type="button" data-action="export-data">Экспорт JSON</button></div></div>';
-    }
-    // 1. Бюджет
-    html += '<div class="dash-card">';
-    html += '<div class="dash-title"><span>Бюджет сегодня</span><span>💳</span></div>';
-    if (limit > 0) {
-      var pctB = spent / limit * 100, leftB = limit - spent;
-      html += '<div class="dash-big">' + C.fmtBYN(spent) + ' <small>из ' + C.fmtBYN(limit) + '</small></div>';
-      html += barHtml(pctB, 'bar--budget');
-      html += '<div class="dash-sub">' + (leftB >= 0 ? 'Осталось ' + C.fmtBYN(leftB) : 'Перерасход ' + C.fmtBYN(-leftB)) + '</div>';
-      if (mk.budget > 0) html += '<div class="dash-sub">В месяце: ' + C.fmtBYN(mk.spent) + ' из ' + C.fmtBYN(mk.budget) + '</div>';
-    } else {
-      html += '<div class="dash-big">— <small>лимит не задан</small></div>';
-      html += '<div class="dash-sub">Потрачено сегодня: ' + C.fmtBYN(spent) + '. <button class="link-btn" type="button" data-action="goto" data-tab="settings">Задать бюджет</button></div>';
-    }
-    html += '</div>';
-
-    // 2. Калории и БЖУ
+    // 1. Калории и КБЖУ
     var pctK = norms.kcal > 0 ? t.kcal / norms.kcal * 100 : 0, leftK = norms.kcal - t.kcal;
     html += '<div class="dash-card">';
-    html += '<div class="dash-title"><span>Калории</span><span>🔥</span></div>';
+    html += '<div class="dash-title"><span>Калории / КБЖУ</span><span>🔥</span></div>';
     html += '<div class="dash-big">' + Math.round(t.kcal) + ' <small>из ' + norms.kcal + ' ккал</small></div>';
     html += barHtml(pctK, 'bar--kcal');
     html += '<div class="dash-sub">' + (leftK >= 0 ? 'Осталось ' + Math.round(leftK) + ' ккал' : 'Выше нормы на ' + Math.round(-leftK) + ' ккал') + '</div>';
-    [['p', 'protein', 'Белки', 'bar--p'], ['f', 'fat', 'Жиры', 'bar--f'], ['c', 'carbs', 'Углеводы', 'bar--c']].forEach(function (m) {
+    [['p', 'protein', 'Б', 'bar--p'], ['f', 'fat', 'Ж', 'bar--f'], ['c', 'carbs', 'У', 'bar--c']].forEach(function (m) {
       var val = t[m[0]], tgt = norms[m[1]] || 0, pct = tgt > 0 ? val / tgt * 100 : 0;
       html += '<div class="macro-row"><b>' + m[2] + '</b>' + barHtml(pct, m[3], true) + '<span>' + C.fmtNum(val, 0) + ' / ' + Math.round(tgt) + ' г</span></div>';
     });
     html += '</div>';
 
-    // 3. Витамины и минералы
+    // 2. Бюджет дня
     html += '<div class="dash-card">';
-    html += '<div class="dash-title"><span>Витамины и минералы</span><span>🥦</span></div>';
-    ['C', 'D', 'B12', 'Fe'].forEach(function (k) {
-      var val = t[k] || 0, norm = norms.norms[k], pct = norm > 0 ? val / norm * 100 : 0;
-      var label = k === 'Fe' ? 'Железо' : (k === 'C' ? 'Витамин C' : k === 'D' ? 'Витамин D' : 'Витамин B12');
-      html += '<div class="micro-row"><span>' + label + '</span>' + barHtml(pct, 'bar--micro' + microFull(pct), true) + '<span>' + microVal(k, val) + ' / ' + norm + ' ' + MICRO_UNITS[k] + '</span></div>';
-    });
-    html += '<div class="dash-sub">Ориентировочно, по данным дневника за сегодня</div></div>';
-
-    // 4. Дела и покупки
-    html += '<div class="dash-card">';
-    html += '<div class="dash-title"><span>Дела и покупки</span><span>🗂️</span></div>';
-    html += '<div class="dash-list">';
-    html += '<div><span>Активных дел</span><b>' + activeTasks + '</b></div>';
-    html += '<div><span>Выполнено сегодня</span><b>' + doneToday + '</b></div>';
-    html += '<div><span>В списке покупок</span><b>' + (state.shopping.length ? state.shopping.length + ' на ~' + C.fmtBYN(shopSum) : 'пусто') + '</b></div>';
-    html += '<div><span>Расходов сегодня</span><b>' + state.expenses.filter(function (e) { return C.dateKey(e.at) === tk; }).length + '</b></div>';
-    html += '</div>';
-    html += '<div class="dash-sub">' + (t.kcal > norms.kcal ? 'Калории выше цели — добавьте прогулку или овощи в следующий приём.' : (t.protein < norms.protein * 0.6 && t.kcal > 0 ? 'Белка пока маловато: творог, яйца, курица, рыба.' : 'Планируйте день с утра — так проще держать баланс.')) + '</div>';
+    html += '<div class="dash-title"><span>Бюджет дня</span><span>💳</span></div>';
+    if (limit > 0) {
+      var pctB = spent / limit * 100, leftB = limit - spent;
+      html += '<div class="dash-big">' + C.fmtBYN(spent) + ' <small>из ' + C.fmtBYN(limit) + '</small></div>';
+      html += barHtml(pctB, 'bar--budget');
+      html += '<div class="dash-sub">' + (leftB >= 0 ? 'Осталось ' + C.fmtBYN(leftB) : 'Перерасход ' + C.fmtBYN(-leftB)) + '</div>';
+      if (mk.budget > 0) html += '<div class="dash-sub">Месяц: ' + C.fmtBYN(mk.spent) + ' / ' + C.fmtBYN(mk.budget) + '</div>';
+    } else {
+      html += '<div class="dash-big">— <small>лимит не задан</small></div>';
+      html += '<div class="dash-sub">Потрачено сегодня: ' + C.fmtBYN(spent) + '. <button class="link-btn" type="button" data-action="goto" data-tab="settings">Задать бюджет</button></div>';
+    }
     html += '</div>';
     box.innerHTML = html;
   }

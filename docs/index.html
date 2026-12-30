@@ -52,21 +52,22 @@
       <div id="preview" class="preview" hidden aria-live="polite"></div>
     </section>
 
-    <section id="install-card" class="install-card" hidden aria-labelledby="install-title">
-      <div class="install-card-main">
-        <span class="install-emoji" aria-hidden="true">📲</span>
-        <div>
-          <b id="install-title">Установить «Умный день» на телефон</b>
-          <p id="install-text">Приложение откроется с иконки на главном экране, без адресной строки, и продолжит работать офлайн.</p>
-        </div>
-      </div>
-      <div class="install-actions">
-        <button id="btn-install-now" class="primary-btn" type="button">Установить</button>
-        <button id="btn-install-hide" class="btn" type="button">Скрыть</button>
+    <!-- ДЕЛА: сразу после умного ввода, всегда сверху -->
+    <section id="today-tasks" class="today-tasks" aria-labelledby="today-tasks-title">
+      <div class="card task-card">
+        <div class="card-head"><h2 id="today-tasks-title">Мои дела</h2><span class="muted" id="today-count"></span></div>
+        <div id="task-list" class="list task-list"></div>
+        <form id="task-form" class="inline-form task-form" autocomplete="off">
+          <input id="task-title" type="text" maxlength="160" placeholder="Новое дело: позвонить врачу…" aria-label="Название дела">
+          <input id="task-time" type="datetime-local" aria-label="Время напоминания" title="Напоминание (необязательно)">
+          <button class="btn" type="submit">Добавить</button>
+        </form>
+        <details class="hint-details"><summary>Как работают напоминания</summary><p class="note">Напоминание в браузере сработает, пока открыта эта вкладка (можно закрепить вкладку). Гарантированные push-напоминания в Telegram — следующий шаг, см. README.</p></details>
       </div>
     </section>
 
-    <section id="dashboard" class="dash" aria-label="Прогресс за сегодня"></section>
+    <!-- ПОКАЗАТЕЛИ ДНЯ: калории/КБЖУ и бюджет -->
+    <section id="dashboard" class="dash" aria-label="Показатели дня"></section>
 
     <nav class="tabs" id="tabs" role="tablist" aria-label="Разделы">
       <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="today"><span class="tab-icon" aria-hidden="true">📅</span>Сегодня</button>
@@ -78,28 +79,16 @@
 
     <!-- СЕГОДНЯ -->
     <section id="tab-today" class="tab-panel is-active" role="tabpanel">
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-head"><h2>Мои дела</h2><span class="muted" id="today-count"></span></div>
-          <div id="task-list" class="list"></div>
-          <form id="task-form" class="inline-form task-form" autocomplete="off">
-            <input id="task-title" type="text" maxlength="160" placeholder="Новое дело: позвонить врачу…" aria-label="Название дела">
-            <input id="task-time" type="datetime-local" aria-label="Время напоминания" title="Напоминание (необязательно)">
-            <button class="btn" type="submit">Добавить</button>
-          </form>
-          <details class="hint-details"><summary>Как работают напоминания</summary><p class="note">Напоминание в браузере сработает, пока открыта эта вкладка (можно закрепить вкладку). Гарантированные push-напоминания в Telegram — следующий шаг, см. README.</p></details>
-        </div>
-        <div class="card">
-          <div class="card-head"><h2>Сводка дня</h2><span class="muted" id="summary-date"></span></div>
-          <div id="day-summary"></div>
-          <div class="weight-box">
-            <label for="weight-input">Записать вес сегодня, кг</label>
-            <div class="inline-form">
-              <input id="weight-input" type="number" step="0.1" min="30" max="300" inputmode="decimal" placeholder="например, 79.6">
-              <button id="btn-weight" class="btn" type="button">Сохранить</button>
-            </div>
-            <div id="weight-history" class="muted small"></div>
+      <div class="card">
+        <div class="card-head"><h2>Сводка дня</h2><span class="muted" id="summary-date"></span></div>
+        <div id="day-summary"></div>
+        <div class="weight-box">
+          <label for="weight-input">Записать вес сегодня, кг</label>
+          <div class="inline-form">
+            <input id="weight-input" type="number" step="0.1" min="30" max="300" inputmode="decimal" placeholder="например, 79.6">
+            <button id="btn-weight" class="btn" type="button">Сохранить</button>
           </div>
+          <div id="weight-history" class="muted small"></div>
         </div>
       </div>
     </section>
@@ -232,6 +221,20 @@
           <button id="btn-reset" class="btn btn-danger" type="button">Удалить все данные</button>
         </div>
         <details class="hint-details"><summary>Как хранятся данные</summary><p class="note">Данные не уходят на сервер и хранятся только в этом браузере. При включённом ИИ-разборе на ваш бэкенд отправляется лишь текст фразы. Токен API в экспорт не попадает. Регулярно делайте экспорт: очистка браузера удалит записи. Перед импортом и удалением приложение само сохраняет резервную копию — её можно вернуть кнопкой «Восстановить копию».</p></details>
+      </div>
+    </section>
+
+    <section id="install-card" class="install-card" hidden aria-labelledby="install-title">
+      <div class="install-card-main">
+        <span class="install-emoji" aria-hidden="true">📲</span>
+        <div>
+          <b id="install-title">Установить «Умный день» на телефон</b>
+          <p id="install-text">Приложение откроется с иконки на главном экране, без адресной строки, и продолжит работать офлайн.</p>
+        </div>
+      </div>
+      <div class="install-actions">
+        <button id="btn-install-now" class="primary-btn" type="button">Установить</button>
+        <button id="btn-install-hide" class="btn" type="button">Скрыть</button>
       </div>
     </section>
 
