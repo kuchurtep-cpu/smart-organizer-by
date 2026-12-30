@@ -12,7 +12,7 @@
  * это удаляет устаревшие записи из кэша браузера. Забыть поможет проверка
  * `node scripts/check-sw-cache.mjs <base-ref>` и job sw-cache в GitHub Actions.
  */
-const CACHE = 'smartlife-by-v13';
+const CACHE = 'smartlife-by-v14';
 const ASSETS = [
   './', './index.html', './style.css', './products.js', './core.js', './parser.js', './app.js',
   './manifest.webmanifest', './icon.svg',
