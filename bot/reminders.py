@@ -82,6 +82,13 @@ class ReminderScheduler:
                 remind_at = datetime.fromisoformat(row["remind_at"])
             except (TypeError, ValueError):
                 remind_at = None
+            if remind_at is not None:
+                # В SQLite время хранится локальным ISO без пояса, а now может быть
+                # с поясом (Europe/Minsk). Приводим к одному виду, иначе TypeError.
+                if remind_at.tzinfo is None and cutoff.tzinfo is not None:
+                    remind_at = remind_at.replace(tzinfo=cutoff.tzinfo)
+                elif remind_at.tzinfo is not None and cutoff.tzinfo is None:
+                    remind_at = remind_at.astimezone().replace(tzinfo=None)
             if remind_at is None:
                 mark.append(row)
             elif remind_at >= cutoff:

@@ -769,6 +769,19 @@ class ReminderCatchupTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in send], [1])
         self.assertEqual(sorted(r["id"] for r in mark), [2, 3, 4])
 
+    def test_naive_db_times_with_aware_now(self):
+        # В SQLite remind_at хранится локальным ISO без пояса — не должно падать
+        now = datetime(2026, 12, 30, 7, 50, tzinfo=TZ)
+        sched = ReminderScheduler("Europe/Minsk")
+        rows = [
+            {"id": 1, "user_id": 1, "title": "свежее", "remind_at": "2026-12-29T10:00"},
+            {"id": 2, "user_id": 1, "title": "старое", "remind_at": "2026-12-27T07:15"},
+            {"id": 3, "user_id": 1, "title": "с поясом", "remind_at": "2026-12-29T11:00:00+03:00"},
+        ]
+        send, mark = sched.catchup(rows, now, 24.0)
+        self.assertEqual([r["id"] for r in send], [1, 3])
+        self.assertEqual([r["id"] for r in mark], [2])
+
 
 class FakeUser:
     def __init__(self, uid: int, username: str | None = None, first_name: str | None = None):
