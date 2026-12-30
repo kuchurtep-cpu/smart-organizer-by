@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "bot"))
@@ -84,6 +86,35 @@ class StorageTests(unittest.TestCase):
             self.assertTrue(await s.complete_task(1, tid))
             self.assertFalse(await s.complete_task(2, tid))  # чужое дело
             self.assertEqual(len(await s.list_tasks(1, done=0)), 1)
+        run(go())
+
+    def test_web_task_upsert_and_sync_close(self):
+        async def go():
+            s = self.storage
+            bot_tid = await s.add_task(1, "Дело из бота", "2026-12-28T10:00:00", "2026-12-27T10:00:00")
+            r1 = await s.upsert_web_task(1, "w1", "Из веба", "2026-12-28T09:00:00", "2026-12-27T10:00:00")
+            self.assertTrue(r1["created"] and r1["changed"])
+            row = await s.get_task(1, r1["id"])
+            self.assertEqual(row["source"], "web")
+            self.assertEqual(row["web_id"], "w1")
+            # повторная синхронизация без изменений не сбрасывает reminded
+            await s.mark_reminded(r1["id"])
+            r2 = await s.upsert_web_task(1, "w1", "Из веба", "2026-12-28T09:00:00", "2026-12-27T10:05:00")
+            self.assertFalse(r2["changed"])
+            self.assertEqual(r2["reminded"], 1)
+            # смена времени снова открывает напоминание
+            r3 = await s.upsert_web_task(1, "w1", "Из веба", "2026-12-28T11:00:00", "2026-12-27T10:10:00")
+            self.assertTrue(r3["changed"])
+            self.assertEqual(r3["reminded"], 0)
+            self.assertEqual((await s.get_task(1, r1["id"]))["remind_at"], "2026-12-28T11:00:00")
+            # чужой пользователь не видит и не закрывает дела
+            self.assertEqual(await s.complete_web_tasks_except(2, []), [])
+            # пустой снимок закрывает только web-дела, дело из бота остаётся активным
+            closed = await s.complete_web_tasks_except(1, [])
+            self.assertEqual([r["id"] for r in closed], [r1["id"]])
+            active = await s.list_tasks(1, done=0)
+            self.assertEqual([r["id"] for r in active], [bot_tid])
+            self.assertEqual(await s.list_web_tasks(1, done=1), [r for r in [await s.get_task(1, r1["id"])]])
         run(go())
 
     def test_upcoming_reminders_and_get_task(self):
@@ -518,6 +549,32 @@ class WebAppBridgeTests(unittest.TestCase):
         self.assertNotEqual(sig, main._webapp_meal_sig("Обед", "овсянка 200 г", 200, 220, 6, 4, 40))
         self.assertNotEqual(sig, main._webapp_meal_sig("Завтрак", "овсянка 200 г", 250, 220, 6, 4, 40))
 
+    def test_webapp_tasks_normalization_and_timezone(self):
+        main = bot_main
+        now = datetime(2026, 12, 27, 12, 0, tzinfo=TZ)
+        # ключа tasks нет или он битый — None (дела в боте не трогаем)
+        self.assertIsNone(main._webapp_tasks({"type": "sync"}, now))
+        self.assertIsNone(main._webapp_tasks({"tasks": "не список"}, now))
+        # пустой список — это снимок «активных дел нет»
+        self.assertEqual(main._webapp_tasks({"tasks": []}, now), [])
+        payload = {"tasks": [
+            {"id": " w1 ", "title": "  Позвонить   врачу ", "reminderAt": "2026-12-27T15:30:00.000Z"},
+            {"id": "w2", "title": "Купить хлеб", "reminderAt": None},
+            {"id": "w1", "title": "Дубль"},
+            {"id": "", "title": "Без id"},
+            {"id": "w3", "title": "   "},
+            {"id": "w4", "title": "Готово", "done": True},
+            {"id": "w5", "title": "Битое время", "reminderAt": "вчера"},
+            "мусор",
+        ]}
+        tasks = main._webapp_tasks(payload, now)
+        self.assertEqual([t["id"] for t in tasks], ["w1", "w2", "w5"])
+        self.assertEqual(tasks[0]["title"], "Позвонить врачу")
+        # UTC из браузера переводится в локальное время бота (Europe/Minsk, +3)
+        self.assertEqual(tasks[0]["remind_at"], "2026-12-27T18:30:00")
+        self.assertIsNone(tasks[1]["remind_at"])
+        self.assertIsNone(tasks[2]["remind_at"])
+
     def test_draft_preview_warns_missing_reminder_time(self):
         main = bot_main
         now = datetime(2026, 12, 27, 12, 0, tzinfo=TZ)
@@ -530,6 +587,72 @@ class WebAppBridgeTests(unittest.TestCase):
         text3 = main._draft_preview({"type": "expense", "title": "Такси", "amount_byn": 20.0,
                                      "category": "Транспорт", "date": "2026-12-26"}, now, "Локальный разбор")
         self.assertIn("Дата: 2026-12-26", text3)
+
+
+class WebAppTasksSyncHandlerTests(unittest.TestCase):
+    def test_sync_creates_updates_closes_and_schedules(self):
+        import config
+        main = bot_main
+
+        async def go():
+            tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+            tmp.close()
+            s = Storage(tmp.name)
+            await s.open()
+            try:
+                cfg = config.Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,))
+                sched = FakeSched()
+
+                def msg_with(payload):
+                    m = FakeMessage(1)
+                    m.web_app_data = SimpleNamespace(data=json.dumps(payload, ensure_ascii=False))
+                    return m
+
+                payload = {"type": "sync", "day": "2026-12-27", "meals": [], "tasks": [
+                    {"id": "w1", "title": "Позвонить врачу", "reminderAt": "2026-12-28T06:30:00.000Z"},
+                    {"id": "w2", "title": "Купить хлеб", "reminderAt": None},
+                ]}
+                m1 = msg_with(payload)
+                await main.on_web_app_data(m1, s, cfg, sched)
+                self.assertEqual(len(m1.answers), 1)
+                self.assertIn("добавлено 2", m1.answers[0])
+                self.assertIn("Напоминаний запланировано: 1", m1.answers[0])
+                rows = await s.list_tasks(1, done=0)
+                self.assertEqual(len(rows), 2)
+                self.assertEqual(len(sched.scheduled), 1)
+                self.assertEqual(sched.scheduled[0][3].strftime("%Y-%m-%d %H:%M"), "2026-12-28 09:30")
+
+                # повтор без изменений — без дублей и без повторного планирования
+                m2 = msg_with(payload)
+                await main.on_web_app_data(m2, s, cfg, sched)
+                self.assertIn("без изменений", m2.answers[0])
+                self.assertEqual(len(await s.list_tasks(1, done=0)), 2)
+                self.assertEqual(len(sched.scheduled), 1)
+
+                # смена времени у w1 и удаление w2 из веба
+                payload2 = {"type": "sync", "day": "2026-12-27", "meals": [], "tasks": [
+                    {"id": "w1", "title": "Позвонить врачу", "reminderAt": "2026-12-28T08:00:00.000Z"},
+                ]}
+                m3 = msg_with(payload2)
+                await main.on_web_app_data(m3, s, cfg, sched)
+                self.assertIn("обновлено 1", m3.answers[0])
+                self.assertIn("закрыто 1", m3.answers[0])
+                active = await s.list_tasks(1, done=0)
+                self.assertEqual([r["web_id"] for r in active], ["w1"])
+                self.assertEqual(active[0]["remind_at"], "2026-12-28T11:00:00")
+                self.assertEqual(len(sched.scheduled), 2)
+                self.assertTrue(len(sched.cancelled) >= 2)  # старый job w1 и закрытый w2
+
+                # пустой снимок закрывает оставшееся web-дело
+                m4 = msg_with({"type": "sync", "tasks": []})
+                await main.on_web_app_data(m4, s, cfg, sched)
+                self.assertIn("закрыто 1", m4.answers[0])
+                self.assertEqual(await s.list_tasks(1, done=0), [])
+            finally:
+                await s.close()
+                os.unlink(tmp.name)
+
+        run(go())
 
 
 class AIBridgeTests(unittest.TestCase):
@@ -702,9 +825,20 @@ class FakeCallback:
 class FakeSched:
     def __init__(self):
         self.cancelled: list[int] = []
+        self.scheduled: list[tuple] = []
+        self.jobs: set[int] = set()
+
+    def schedule(self, user_id: int, task_id: int, title: str, run_at) -> bool:
+        self.scheduled.append((user_id, task_id, title, run_at))
+        self.jobs.add(task_id)
+        return True
+
+    def has_job(self, task_id: int) -> bool:
+        return task_id in self.jobs
 
     def cancel(self, task_id: int) -> bool:
         self.cancelled.append(task_id)
+        self.jobs.discard(task_id)
         return True
 
 

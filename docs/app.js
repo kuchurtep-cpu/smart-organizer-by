@@ -1448,9 +1448,36 @@
         p: C.round(sum('p'), 1), f: C.round(sum('f'), 1), c: C.round(sum('c'), 1)
       };
     });
+    // Активные дела и напоминания: бот создаст/обновит их у себя и пришлёт напоминания в Telegram.
+    var tasks = (state.tasks || []).filter(function (t) { return !t.done && t.title; }).map(function (t) {
+      return { id: String(t.id), title: String(t.title), reminderAt: t.reminderAt || null, createdAt: t.createdAt || null };
+    });
+    tasks.sort(function (a, b) {
+      var at = a.reminderAt ? new Date(a.reminderAt).getTime() : Infinity;
+      var bt = b.reminderAt ? new Date(b.reminderAt).getTime() : Infinity;
+      return at - bt;
+    });
+    var payload = { type: 'sync', day: day, meals: meals, tasks: tasks };
+    var raw = JSON.stringify(payload);
+    // Telegram WebApp.sendData ограничен 4096 байтами: при переполнении аккуратно урезаем хвост.
+    if (raw.length > 4000) {
+      payload.meals = meals.slice(0, 30);
+      payload.tasks = tasks.slice(0, 50);
+      raw = JSON.stringify(payload);
+      while (raw.length > 4000 && (payload.meals.length || payload.tasks.length)) {
+        if (payload.meals.length) payload.meals.pop(); else payload.tasks.pop();
+        raw = JSON.stringify(payload);
+      }
+    }
     try {
-      tg.sendData(JSON.stringify({ type: 'sync', day: day, meals: meals }));
-      toast(meals.length ? 'Отправлено боту: записей о питании за сегодня — ' + meals.length : 'Отправлено боту: ping (записей о питании за сегодня нет)', 'ok');
+      tg.sendData(raw);
+      var parts = [];
+      if (tasks.length) {
+        var withRem = tasks.filter(function (t) { return t.reminderAt; }).length;
+        parts.push('дел — ' + tasks.length + (withRem ? ' (с напоминанием ' + withRem + ')' : ''));
+      }
+      if (meals.length) parts.push('записей о питании за сегодня — ' + meals.length);
+      toast(parts.length ? 'Отправлено боту: ' + parts.join(', ') : 'Отправлено боту: ping (активных дел и записей о питании нет)', 'ok', 4500);
     } catch (e) { toast('Не удалось отправить данные боту', 'err'); }
   }
 

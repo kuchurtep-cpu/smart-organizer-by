@@ -349,12 +349,116 @@ def _webapp_meals(payload: dict) -> list[dict]:
     return out
 
 
+def _webapp_iso_local(raw, tz) -> str | None:
+    """ISO-время из веба -> локальная строка без смещения (формат задач бота)."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    txt = raw.strip()
+    if txt.endswith(("Z", "z")):
+        txt = txt[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(txt.replace(" ", "T"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz)
+    else:
+        dt = dt.astimezone(tz)
+    return dt.replace(microsecond=0, tzinfo=None).isoformat()
+
+
+def _webapp_tasks(payload: dict, now: datetime) -> list[dict] | None:
+    """Нормализует активные дела из веб-приложения.
+
+    None — ключа «tasks» нет или он битый (дела в боте не трогаем).
+    [] — приложение прислало пустой список (закрываем ранее синхронизированные).
+    """
+    if not isinstance(payload, dict) or "tasks" not in payload:
+        return None
+    raw = payload.get("tasks")
+    if not isinstance(raw, list):
+        return None
+    tz = now.tzinfo
+    out: list[dict] = []
+    seen: set[str] = set()
+    for it in raw[:100]:
+        if not isinstance(it, dict) or it.get("done") is True:
+            continue
+        web_id = " ".join(str(it.get("id") or "").split())[:64]
+        title = " ".join(str(it.get("title") or "").split())[:160]
+        if not web_id or not title or web_id in seen:
+            continue
+        seen.add(web_id)
+        remind_raw = it.get("reminderAt") or it.get("reminder_time") or it.get("remind_at")
+        out.append({
+            "id": web_id,
+            "title": title,
+            "remind_at": _webapp_iso_local(remind_raw, tz),
+            "created_at": _webapp_iso_local(it.get("createdAt"), tz),
+        })
+    return out
+
+
+async def _sync_web_tasks(payload: dict, user_id: int, storage: Storage, cfg: Config,
+                          sched: ReminderScheduler | None, now: datetime) -> str | None:
+    """Синхронизирует дела и напоминания из веба: добавляет/обновляет/закрывает."""
+    tasks = _webapp_tasks(payload, now)
+    if tasks is None:
+        return None
+    now_iso = now.replace(microsecond=0).isoformat()
+    added = updated = closed = scheduled = 0
+
+    def can_sched() -> bool:
+        return sched is not None and hasattr(sched, "schedule") and hasattr(sched, "cancel")
+
+    for t in tasks:
+        res = await storage.upsert_web_task(user_id, t["id"], t["title"], t["remind_at"], now_iso)
+        task_id = res["id"]
+        if res["created"]:
+            added += 1
+        elif res["changed"]:
+            updated += 1
+        if not can_sched():
+            continue
+        if res["changed"]:
+            if res.get("old_remind_at"):
+                sched.cancel(task_id)
+            if t["remind_at"] and _schedule_row(
+                sched, cfg, user_id, {"id": task_id, "title": t["title"], "remind_at": t["remind_at"]}
+            ):
+                scheduled += 1
+        elif t["remind_at"] and not res.get("reminded") and hasattr(sched, "has_job") \
+                and not sched.has_job(task_id):
+            # задача не менялась, но job потерян (например, после сбоя) — ставим заново
+            if _schedule_row(sched, cfg, user_id,
+                             {"id": task_id, "title": t["title"], "remind_at": t["remind_at"]}):
+                scheduled += 1
+
+    closed_rows = await storage.complete_web_tasks_except(user_id, [t["id"] for t in tasks])
+    for row in closed_rows:
+        if sched is not None and hasattr(sched, "cancel"):
+            sched.cancel(row["id"])
+        closed += 1
+
+    if not (added or updated or closed):
+        note = f"✅ Дела из приложения синхронизированы (без изменений), активных: {len(tasks)}."
+        if scheduled:
+            note += f" Напоминаний запланировано: {scheduled}."
+        return note
+    note = (f"📌 Дела из приложения: добавлено {added}, обновлено {updated}, закрыто {closed}"
+            f" · активных {len(tasks)}.")
+    if scheduled:
+        note += f" Напоминаний запланировано: {scheduled}."
+    return note
+
+
 @router.message(F.web_app_data)
-async def on_web_app_data(message: Message, storage: Storage, cfg: Config) -> None:
+async def on_web_app_data(message: Message, storage: Storage, cfg: Config,
+                          sched: ReminderScheduler | None = None) -> None:
     """Мост из PWA в бот: кнопка «📤 В бот» в приложении шлёт JSON через sendData.
 
-    Поддерживаемые типы: «meal» (один приём пищи), «sync» (список за сегодня)
-    и «ping» (проверка связи — бот отвечает сводкой за сегодня).
+    Поддерживаемые типы: «meal» (один приём пищи), «sync» (питание за сегодня и
+    активные дела/напоминания) и «ping» (проверка связи).
     """
     if not await _check_access(message, storage, cfg):
         return
@@ -381,10 +485,17 @@ async def on_web_app_data(message: Message, storage: Storage, cfg: Config) -> No
         )
         return
 
+    task_note = None
+    if kind == "sync":
+        task_note = await _sync_web_tasks(payload, user_id, storage, cfg, sched, now)
+
     if kind in ("meal", "sync"):
         meals = _webapp_meals(payload)
         if not meals:
-            await message.answer("⚠️ В данных приложения нет приёмов пищи для записи.")
+            if task_note is not None:
+                await message.answer(task_note)
+            else:
+                await message.answer("⚠️ В данных приложения нет приёмов пищи для записи.")
             return
         # Дата из приложения (например, «вчера»): сохраняем приёмы пищи на этот день,
         # время берём текущее, чтобы не потерять порядок.
@@ -417,16 +528,16 @@ async def on_web_app_data(message: Message, storage: Storage, cfg: Config) -> No
                                    m["p"], m["f"], m["c"], False, eaten_at)
             added += 1
         if not added:
-            await message.answer(
+            meal_note = (
                 f"✅ Все приёмы пищи из приложения ({skipped}) уже есть в боте за {day} — дубли не добавлены."
             )
-            return
-        note = f"🍽 Из приложения записано приёмов пищи: {added} (за {day})"
-        if total_kcal:
-            note += f" ≈ {round(total_kcal)} ккал"
-        if skipped:
-            note += f" · уже были в боте: {skipped}"
-        await message.answer(note)
+        else:
+            meal_note = f"🍽 Из приложения записано приёмов пищи: {added} (за {day})"
+            if total_kcal:
+                meal_note += f" ≈ {round(total_kcal)} ккал"
+            if skipped:
+                meal_note += f" · уже были в боте: {skipped}"
+        await message.answer((task_note + "\n" + meal_note) if task_note is not None else meal_note)
         return
 
     await message.answer("⚠️ Неизвестный тип данных из приложения: " + html.escape(kind[:40] or "(пусто)"))

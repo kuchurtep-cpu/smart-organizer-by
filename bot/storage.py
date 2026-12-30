@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     done       INTEGER NOT NULL DEFAULT 0,
     remind_at  TEXT,
     reminded   INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'bot',
+    web_id     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id, done);
 CREATE TABLE IF NOT EXISTS shopping (
@@ -114,7 +116,21 @@ class Storage:
         self._db = await aiosqlite.connect(self._path)
         self._db.row_factory = aiosqlite.Row
         await self._db.executescript(SCHEMA)
+        await self._migrate()
         await self._db.commit()
+
+    async def _migrate(self) -> None:
+        """Мягкие миграции для уже существующих баз SQLite."""
+        async with self.db.execute("PRAGMA table_info(tasks)") as cur:
+            cols = {row[1] for row in await cur.fetchall()}
+        if "source" not in cols:
+            await self.db.execute("ALTER TABLE tasks ADD COLUMN source TEXT NOT NULL DEFAULT 'bot'")
+        if "web_id" not in cols:
+            await self.db.execute("ALTER TABLE tasks ADD COLUMN web_id TEXT")
+        await self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_user_web ON tasks(user_id, web_id)"
+            " WHERE web_id IS NOT NULL"
+        )
 
     async def close(self) -> None:
         if self._db is not None:
@@ -181,13 +197,70 @@ class Storage:
 
     # --- дела и напоминания ---
 
-    async def add_task(self, user_id: int, title: str, remind_at: str | None, now_iso: str) -> int:
+    async def add_task(self, user_id: int, title: str, remind_at: str | None, now_iso: str,
+                       source: str = "bot", web_id: str | None = None) -> int:
         cur = await self.db.execute(
-            "INSERT INTO tasks(user_id, title, remind_at, created_at) VALUES(?,?,?,?)",
-            (user_id, title, remind_at, now_iso),
+            "INSERT INTO tasks(user_id, title, remind_at, created_at, source, web_id) VALUES(?,?,?,?,?,?)",
+            (user_id, title, remind_at, now_iso, source, web_id),
         )
         await self.db.commit()
         return cur.lastrowid
+
+    async def upsert_web_task(self, user_id: int, web_id: str, title: str,
+                              remind_at: str | None, now_iso: str) -> dict[str, Any]:
+        """Создаёт или обновляет дело, пришедшее из веб-приложения (ключ — web_id)."""
+        async with self.db.execute(
+            "SELECT * FROM tasks WHERE user_id=? AND web_id=?", (user_id, web_id)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            cur = await self.db.execute(
+                "INSERT INTO tasks(user_id, title, remind_at, created_at, source, web_id)"
+                " VALUES(?,?,?,?, 'web', ?)",
+                (user_id, title, remind_at, now_iso, web_id),
+            )
+            await self.db.commit()
+            return {
+                "id": int(cur.lastrowid), "created": True, "changed": True,
+                "old_remind_at": None, "reminded": 0,
+            }
+        changed = (
+            row["title"] != title
+            or (row["remind_at"] or None) != (remind_at or None)
+            or bool(row["done"])
+        )
+        if changed:
+            await self.db.execute(
+                "UPDATE tasks SET title=?, remind_at=?, done=0, reminded=0 WHERE id=?",
+                (title, remind_at, row["id"]),
+            )
+            await self.db.commit()
+        return {
+            "id": int(row["id"]), "created": False, "changed": changed,
+            "old_remind_at": row["remind_at"], "reminded": 0 if changed else int(row["reminded"] or 0),
+        }
+
+    async def list_web_tasks(self, user_id: int, done: int = 0) -> list[aiosqlite.Row]:
+        async with self.db.execute(
+            "SELECT * FROM tasks WHERE user_id=? AND source='web' AND done=? ORDER BY id",
+            (user_id, done),
+        ) as cur:
+            return await cur.fetchall()
+
+    async def complete_web_tasks_except(self, user_id: int, keep_web_ids: list[str]) -> list[aiosqlite.Row]:
+        """Закрывает дела из веба, которых больше нет в актуальном списке приложения."""
+        keep = set(keep_web_ids)
+        async with self.db.execute(
+            "SELECT * FROM tasks WHERE user_id=? AND source='web' AND done=0 AND web_id IS NOT NULL ORDER BY id",
+            (user_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        closed = [r for r in rows if r["web_id"] not in keep]
+        for r in closed:
+            await self.db.execute("UPDATE tasks SET done=1 WHERE id=?", (r["id"],))
+        if closed:
+            await self.db.commit()
+        return closed
 
     async def list_tasks(self, user_id: int, done: int = 0, limit: int = 50) -> list[aiosqlite.Row]:
         async with self.db.execute(
