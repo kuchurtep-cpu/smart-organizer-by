@@ -19,6 +19,10 @@ services:
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
+      # Render по умолчанию берёт Python 3.14, а rapidocr-onnxruntime (OCR чеков)
+      # поддерживает только Python <= 3.12 — поэтому фиксируем версию.
+      - key: PYTHON_VERSION
+        value: "3.12"
       # LLM: шлюз Cloudflare Workers -> Gemini (см. gateway/README.md)
       - key: AI_BASE_URL
         value: https://smartlife-gateway.kuchurtep.workers.dev/v1
