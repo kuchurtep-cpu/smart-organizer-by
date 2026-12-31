@@ -1472,5 +1472,533 @@ class RegressionTests(unittest.TestCase):
         run(go())
 
 
+class FakeChat:
+    def __init__(self, cid: int):
+        self.id = cid
+
+
+class FakeDownloadable:
+    def __init__(self, file_id: str = "file-1", duration: float | None = None, data: bytes = b"data"):
+        self.file_id = file_id
+        self.duration = duration
+        self.data = data
+
+
+class FakeMediaMessage(FakeMessage):
+    """Сообщение с chat/voice/photo для проверки медиа-хэндлеров."""
+
+    def __init__(self, uid: int, *, voice=None, photo=None):
+        super().__init__(uid)
+        self.chat = FakeChat(uid)
+        self.voice = voice
+        self.photo = photo
+
+
+class FakeMediaBot(FakeBot):
+    """Bot-заглушка с download и send_chat_action."""
+
+    def __init__(self, files: dict[str, bytes] | None = None, fail_download: bool = False):
+        super().__init__()
+        self.files = files or {}
+        self.fail_download = fail_download
+        self.actions: list[tuple[int, str]] = []
+        self.downloaded: list[str] = []
+
+    async def send_chat_action(self, chat_id: int, action: str, **kwargs) -> None:
+        self.actions.append((chat_id, action))
+
+    async def download(self, file, destination=None, **kwargs):
+        fid = getattr(file, "file_id", str(file))
+        self.downloaded.append(fid)
+        if self.fail_download:
+            raise RuntimeError("telegram download failed")
+        destination.write(self.files.get(fid, getattr(file, "data", b"data")))
+        return destination
+
+
+class MediaHandlersTests(unittest.TestCase):
+    """Голосовые сообщения и фото чеков: черновик -> подтверждение -> БД."""
+
+    def _storage(self):
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        s = Storage(tmp.name)
+        return s, tmp.name
+
+    def test_voice_too_long_rejected_without_download(self):
+        from config import Config
+        main = bot_main
+
+        async def go():
+            s, path = self._storage()
+            await s.open()
+            orig = main.transcribe_voice
+            called = []
+
+            async def fake_transcribe(*a, **k):
+                called.append(1)
+                return "не должно вызываться"
+
+            main.transcribe_voice = fake_transcribe
+            try:
+                cfg = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,))
+                msg = FakeMediaMessage(1, voice=FakeDownloadable("v-long", 61.0, b"OggS"))
+                bot = FakeMediaBot({"v-long": b"OggS"})
+                main._pending.clear()
+                await main.on_voice(msg, s, cfg, bot)
+                self.assertEqual(len(msg.answers), 1)
+                self.assertIn("длинн", msg.answers[0].lower())
+                self.assertIn("60", msg.answers[0])
+                self.assertEqual(bot.downloaded, [])
+                self.assertEqual(bot.actions, [])
+                self.assertEqual(called, [])
+                self.assertEqual(main._pending, {})
+                # ровно 60 секунд — допустимо (не отказ по длительности)
+                msg60 = FakeMediaMessage(1, voice=FakeDownloadable("v60", 60.0, b"OggS"))
+                main.transcribe_voice = fake_transcribe
+                await main.on_voice(msg60, s, cfg, bot)
+                self.assertTrue(called)
+                self.assertIn("🎤", msg60.answers[0])
+            finally:
+                main.transcribe_voice = orig
+                main._pending.clear()
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+    def test_voice_transcribed_to_draft_and_confirmed(self):
+        from config import Config
+        main = bot_main
+
+        async def go():
+            s, path = self._storage()
+            await s.open()
+            orig_t, orig_p = main.transcribe_voice, main.parse_phrase
+            seen = {}
+
+            async def fake_transcribe(audio, filename="voice.ogg", **kwargs):
+                seen["audio"] = audio
+                seen["filename"] = filename
+                seen["kw"] = kwargs
+                return "Купил молоко в Евроопте за 2.50"
+
+            async def fake_parse(text, now, backend_url="", backend_token="", timeout=20.0,
+                                 user_products=None, base_products=None):
+                seen["text"] = text
+                return {"type": "expense", "title": "Молоко", "amount_byn": 2.5,
+                        "store": "Евроопт", "category": "Продукты", "source": "ai", "model": "fake"}
+
+            main.transcribe_voice = fake_transcribe
+            main.parse_phrase = fake_parse
+            try:
+                cfg = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,),
+                             backend_url="http://backend", backend_token="tok", parse_timeout=42.0)
+                msg = FakeMediaMessage(1, voice=FakeDownloadable("v1", 7.0, b"OggS-data"))
+                bot = FakeMediaBot({"v1": b"OggS-data"})
+                main._pending.clear()
+                await main.on_voice(msg, s, cfg, bot)
+
+                self.assertEqual(bot.actions, [(1, "typing")])
+                self.assertEqual(bot.downloaded, ["v1"])
+                self.assertEqual(seen["audio"], b"OggS-data")
+                self.assertEqual(seen["filename"], "voice.ogg")
+                self.assertEqual(seen["kw"]["backend_url"], "http://backend")
+                self.assertEqual(seen["kw"]["backend_token"], "tok")
+                self.assertEqual(seen["text"], "Купил молоко в Евроопте за 2.50")
+                self.assertEqual(msg.answers[0], "🎤 «Купил молоко в Евроопте за 2.50»")
+                self.assertIn("Расход", msg.answers[1])
+                self.assertIn("2,50", msg.answers[1])
+                kb = msg.answer_markups[1]
+                datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+                self.assertEqual(len(datas), 2)
+                self.assertTrue(datas[0].startswith("sl:ok:"))
+                self.assertTrue(datas[1].startswith("sl:no:"))
+                token = datas[0].split(":")[2]
+                self.assertIn(token, main._pending)
+                self.assertEqual(main._pending[token][0], 1)
+
+                # подтверждение записывает расход в SQLite и убирает черновик
+                cb = FakeCallback(1, f"sl:ok:{token}", FakeMediaMessage(1))
+                await main.on_confirm(cb, s, FakeSched(), cfg)
+                self.assertNotIn(token, main._pending)
+                self.assertIn("Расход записан", cb.message.edits[0])
+                self.assertIn("2,50", cb.message.edits[0])
+                rows = await s.expenses_between(1, "2000-01-01", "2100-01-01")
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["amount_kopeks"], 250)
+                self.assertEqual(rows[0]["store"], "Евроопт")
+            finally:
+                main.transcribe_voice, main.parse_phrase = orig_t, orig_p
+                main._pending.clear()
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+    def test_voice_failures_do_not_create_draft(self):
+        from config import Config
+        main = bot_main
+
+        async def go():
+            s, path = self._storage()
+            await s.open()
+            orig_t, orig_p = main.transcribe_voice, main.parse_phrase
+            parse_called = []
+
+            async def fake_parse(*a, **k):
+                parse_called.append(1)
+                return {"type": "task", "title": "x"}
+
+            main.parse_phrase = fake_parse
+            try:
+                cfg = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,))
+                main._pending.clear()
+                # бэкенд вернул None
+                async def none_transcribe(*a, **k):
+                    return None
+
+                main.transcribe_voice = none_transcribe
+                msg = FakeMediaMessage(1, voice=FakeDownloadable("v2", 5.0, b"x"))
+                await main.on_voice(msg, s, cfg, FakeMediaBot())
+                self.assertEqual(len(msg.answers), 1)
+                self.assertIn("Не удалось распознать", msg.answers[0])
+                self.assertEqual(parse_called, [])
+                self.assertEqual(main._pending, {})
+
+                # не удалось скачать файл
+                async def boom_transcribe(*a, **k):
+                    raise AssertionError("не должно вызываться")
+
+                main.transcribe_voice = boom_transcribe
+                msg2 = FakeMediaMessage(1, voice=FakeDownloadable("v3", 5.0, b"x"))
+                bot2 = FakeMediaBot(fail_download=True)
+                await main.on_voice(msg2, s, cfg, bot2)
+                self.assertIn("Не удалось скачать", msg2.answers[0])
+                self.assertEqual(main._pending, {})
+
+                # посторонний пользователь не получает доступ к загрузке
+                stranger = FakeMediaMessage(2, voice=FakeDownloadable("v4", 5.0, b"x"))
+                bot3 = FakeMediaBot()
+                await main.on_voice(stranger, s, cfg, bot3)
+                self.assertIn("персональный", stranger.answers[0])
+                self.assertEqual(bot3.downloaded, [])
+                self.assertEqual(main._pending, {})
+            finally:
+                main.transcribe_voice, main.parse_phrase = orig_t, orig_p
+                main._pending.clear()
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+    def test_photo_receipt_draft_confirm_saves_prices_and_checks_shopping(self):
+        from config import Config
+        main = bot_main
+
+        async def go():
+            s, path = self._storage()
+            await s.open()
+            orig = main.parse_receipt_photo
+            seen = {}
+            draft = {
+                "type": "expense", "title": "Евроопт", "amount": 7.79, "amount_byn": 7.79,
+                "shop": "Евроопт", "store": "Евроопт", "category": "Продукты",
+                "date": "2026-12-30", "time": "19:10", "unp": "191234567", "confidence": 0.92,
+                "items": [
+                    {"name": "Молоко 1 л", "qty": 2, "unit": "шт", "price": 2.15},
+                    {"name": "Гречка 800 г", "qty": 1, "unit": "упак", "price": 3.49},
+                    {"name": "Хлеб", "qty": 1, "unit": "шт", "price": None},
+                ],
+                "model": "fake-model",
+            }
+
+            async def fake_receipt(photo_bytes, now_iso, **kwargs):
+                seen["bytes"] = photo_bytes
+                seen["now"] = now_iso
+                seen["kw"] = kwargs
+                return dict(draft)
+
+            main.parse_receipt_photo = fake_receipt
+            try:
+                cfg = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,),
+                             backend_url="http://backend", backend_token="tok", parse_timeout=42.0)
+                # список покупок: «Молоко» должно совпасть с «Молоко 1 л» из чека
+                await s.add_shopping(1, "Молоко", 2, "л", "2026-12-29T10:00:00")
+                await s.add_shopping(1, "Хлеб", 1, "шт", "2026-12-29T10:00:00")
+                await s.add_shopping(1, "Сахар", 1, "кг", "2026-12-29T10:00:00")
+
+                msg = FakeMediaMessage(1, photo=[FakeDownloadable("p-small", data=b"small"),
+                                                 FakeDownloadable("p-big", data=b"\xff\xd8\xff-jpeg")])
+                bot = FakeMediaBot({"p-big": b"\xff\xd8\xff-jpeg"})
+                main._pending.clear()
+                await main.on_photo(msg, s, cfg, bot)
+
+                self.assertEqual(bot.actions, [(1, "typing")])
+                self.assertEqual(bot.downloaded, ["p-big"])  # берём самый большой размер
+                self.assertEqual(seen["bytes"], b"\xff\xd8\xff-jpeg")
+                self.assertTrue(seen["now"].startswith(str(datetime.now(TZ).year)))
+                self.assertEqual(seen["kw"]["backend_url"], "http://backend")
+                self.assertEqual(seen["kw"]["backend_token"], "tok")
+
+                self.assertEqual(len(msg.answers), 1)
+                text = msg.answers[0]
+                for part in ("Расход", "Сумма: 7,79 BYN", "Категория: Продукты",
+                             "Магазин: Евроопт", "Дата: 2026-12-30", "Позиции:",
+                             "Молоко 1 л 2шт — 2,15 BYN", "Гречка 800 г", "Хлеб", "ИИ: fake-model"):
+                    self.assertIn(part, text)
+                self.assertNotIn("Вычеркнуто", text)
+                kb = msg.answer_markups[0]
+                datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+                self.assertTrue(datas[0].startswith("sl:ok:"))
+                self.assertTrue(datas[1].startswith("sl:no:"))
+                token = datas[0].split(":")[2]
+                self.assertIn(token, main._pending)
+
+                # подтверждение «Записать»
+                cb = FakeCallback(1, f"sl:ok:{token}", FakeMediaMessage(1))
+                await main.on_confirm(cb, s, FakeSched(), cfg)
+                self.assertNotIn(token, main._pending)
+                note = cb.message.edits[0]
+                self.assertIn("Расход записан", note)
+                self.assertIn("7,79 BYN", note)
+                self.assertIn("Цены сохранены по позициям: 2", note)
+                self.assertIn("Вычеркнуто из покупок", note)
+                self.assertIn("Молоко", note)
+                self.assertIn("Хлеб", note)
+                self.assertNotIn("Гречка", note)  # её не было в списке покупок
+
+                # расход в БД
+                rows = await s.expenses_between(1, "2000-01-01", "2100-01-01")
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["amount_kopeks"], 779)
+                self.assertEqual(rows[0]["category"], "Продукты")
+                self.assertEqual(rows[0]["store"], "Евроопт")
+                self.assertEqual(rows[0]["title"], "Евроопт")
+                self.assertEqual(rows[0]["spent_at"][:10], "2026-12-30")
+
+                # цены по каждой позиции с ценой (Хлеб без цены не пишется)
+                self.assertEqual(await s.last_price(1, "Молоко 1 л"), 215)
+                self.assertEqual(await s.last_price(1, "Гречка 800 г"), 349)
+                self.assertIsNone(await s.last_price(1, "Хлеб"))
+                self.assertIsNone(await s.last_price(1, "Евроопт"))  # итог не пишется как цена магазина
+
+                # список покупок: «Молоко» и «Хлеб» вычеркнуты, «Сахар» остался
+                active = await s.list_shopping(1, bought=0)
+                self.assertEqual([r["name"] for r in active], ["Сахар"])
+                bought = await s.list_shopping(1, bought=1)
+                self.assertEqual(sorted(r["name"] for r in bought), ["Молоко", "Хлеб"])
+            finally:
+                main.parse_receipt_photo = orig
+                main._pending.clear()
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+    def test_photo_failures_and_minimal_draft(self):
+        from config import Config
+        main = bot_main
+
+        async def go():
+            s, path = self._storage()
+            await s.open()
+            orig = main.parse_receipt_photo
+            try:
+                cfg = Config(tz_name="Europe/Minsk", tz=TZ, allowed_user_ids=(1,))
+                main._pending.clear()
+
+                async def none_receipt(*a, **k):
+                    return None
+
+                main.parse_receipt_photo = none_receipt
+                msg = FakeMediaMessage(1, photo=[FakeDownloadable("p1", data=b"img")])
+                await main.on_photo(msg, s, cfg, FakeMediaBot())
+                self.assertEqual(len(msg.answers), 1)
+                self.assertIn("Не удалось распознать чек", msg.answers[0])
+                self.assertEqual(main._pending, {})
+
+                # посторонний — отказ до скачивания
+                stranger = FakeMediaMessage(5, photo=[FakeDownloadable("p2", data=b"img")])
+                bot_s = FakeMediaBot()
+                await main.on_photo(stranger, s, cfg, bot_s)
+                self.assertIn("персональный", stranger.answers[0])
+                self.assertEqual(bot_s.downloaded, [])
+
+                # черновик без title/type/source — дополняем и показываем кнопки
+                async def simple_receipt(*a, **k):
+                    return {"amount": 3.0, "shop": "Санта", "category": "Продукты",
+                            "date": "2026-12-30", "items": []}
+
+                main.parse_receipt_photo = simple_receipt
+                msg2 = FakeMediaMessage(1, photo=[FakeDownloadable("p3", data=b"img")])
+                await main.on_photo(msg2, s, cfg, FakeMediaBot())
+                self.assertIn("Расход", msg2.answers[0])
+                self.assertIn("Название: Санта", msg2.answers[0])
+                self.assertIn("3,00", msg2.answers[0])
+                kb = msg2.answer_markups[0]
+                self.assertIsNotNone(kb)
+                token = [b.callback_data for row in kb.inline_keyboard for b in row][0].split(":")[2]
+                draft = main._pending[token][1]
+                self.assertEqual(draft["type"], "expense")
+                self.assertEqual(draft["source"], "receipt")
+                self.assertEqual(draft["title"], "Санта")
+            finally:
+                main.parse_receipt_photo = orig
+                main._pending.clear()
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+    def test_buy_item_matches_receipt_item_to_shorter_shopping_name(self):
+        async def go():
+            s, path = self._storage()
+            await s.open()
+            try:
+                await s.add_shopping(1, "Молоко", 1, "л", "2026-12-29T10:00:00")
+                await s.add_shopping(1, "Соль", 1, "кг", "2026-12-29T10:00:00")
+                # «Молоко 1 л» вычёркивает «Молоко», но «Фасоль» не должна вычёркивать «Соль»
+                got = await s.buy_item(1, "Молоко 1 л", "2026-12-30T10:00:00")
+                self.assertEqual([r["name"] for r in got], ["Молоко"])
+                got2 = await s.buy_item(1, "Фасоль", "2026-12-30T10:00:00")
+                self.assertEqual(got2, [])
+                self.assertEqual([r["name"] for r in await s.list_shopping(1, bought=0)], ["Соль"])
+                self.assertEqual(await s.buy_item(1, "   "), [])
+            finally:
+                await s.close()
+                os.unlink(path)
+
+        run(go())
+
+
+class AiBridgeMediaTests(unittest.TestCase):
+    """Клиенты transcribe_voice / parse_receipt_photo: multipart, Bearer, таймаут, ошибки."""
+
+    class _Resp:
+        def __init__(self, status=200, payload=None, bad_json=False):
+            self.status_code = status
+            self._payload = payload
+            self._bad_json = bad_json
+
+        def json(self):
+            if self._bad_json:
+                raise ValueError("bad json")
+            return self._payload
+
+    def test_transcribe_voice_posts_multipart_with_bearer(self):
+        import ai_bridge
+        from unittest.mock import patch
+
+        calls = []
+        state = {"resp": self._Resp(200, {"ok": True, "text": "  купил   хлеб "})}
+
+        class FakeClient:
+            def __init__(self, timeout=None):
+                self.timeout = timeout
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, **kwargs):
+                calls.append((url, kwargs, self.timeout))
+                if isinstance(state["resp"], Exception):
+                    raise state["resp"]
+                return state["resp"]
+
+        with patch.object(ai_bridge.httpx, "AsyncClient", FakeClient):
+            text = run(ai_bridge.transcribe_voice(b"OggS-data", "voice.ogg",
+                                                  backend_url="http://backend/",
+                                                  backend_token="secret", timeout=33.0))
+            self.assertEqual(text, "купил хлеб")
+            url, kwargs, timeout = calls[-1]
+            self.assertEqual(url, "http://backend/transcribe")
+            self.assertEqual(timeout, 33.0)
+            self.assertEqual(kwargs["headers"], {"Authorization": "Bearer secret"})
+            self.assertEqual(kwargs["files"]["file"], ("voice.ogg", b"OggS-data", "audio/ogg"))
+
+            # не-200 / битый JSON / исключение / пустой текст -> None
+            for resp in (self._Resp(503, {"ok": False}), self._Resp(200, None, bad_json=True),
+                         self._Resp(200, {"ok": True, "text": "   "}), RuntimeError("сеть")):
+                state["resp"] = resp
+                self.assertIsNone(run(ai_bridge.transcribe_voice(b"x", "voice.ogg",
+                                                                 backend_url="http://backend", backend_token="")))
+            # без backend_url — None, запрос не отправляется
+            before = len(calls)
+            self.assertIsNone(run(ai_bridge.transcribe_voice(b"x", "voice.ogg", backend_url="", backend_token="")))
+            self.assertEqual(len(calls), before)
+
+    def test_parse_receipt_photo_posts_file_and_now(self):
+        import ai_bridge
+        from unittest.mock import patch
+
+        calls = []
+        state = {"resp": self._Resp(200, {"ok": True, "model": "m1",
+                                          "data": {"type": "expense", "amount": 2.5, "items": []}})}
+
+        class FakeClient:
+            def __init__(self, timeout=None):
+                self.timeout = timeout
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, **kwargs):
+                calls.append((url, kwargs, self.timeout))
+                if isinstance(state["resp"], Exception):
+                    raise state["resp"]
+                return state["resp"]
+
+        with patch.object(ai_bridge.httpx, "AsyncClient", FakeClient):
+            draft = run(ai_bridge.parse_receipt_photo(
+                b"\xff\xd8\xff-jpeg", "2026-12-30T20:00:00+03:00",
+                backend_url="http://backend", backend_token="tok", timeout=40.0))
+            self.assertIsNotNone(draft)
+            self.assertEqual(draft["amount"], 2.5)
+            self.assertEqual(draft["source"], "receipt")
+            self.assertEqual(draft["model"], "m1")
+            url, kwargs, timeout = calls[-1]
+            self.assertEqual(url, "http://backend/parse-receipt")
+            self.assertEqual(timeout, 40.0)
+            self.assertEqual(kwargs["headers"], {"Authorization": "Bearer tok"})
+            self.assertEqual(kwargs["data"], {"now": "2026-12-30T20:00:00+03:00"})
+            fname, fbytes, fmime = kwargs["files"]["file"]
+            self.assertEqual(fname, "receipt.jpg")
+            self.assertEqual(fbytes, b"\xff\xd8\xff-jpeg")
+            self.assertEqual(fmime, "image/jpeg")
+
+            # PNG определяется по сигнатуре
+            state["resp"] = self._Resp(200, {"ok": True, "data": {"type": "expense"}})
+            d2 = run(ai_bridge.parse_receipt_photo(b"\x89PNG\r\n\x1a\nrest", "now",
+                                                   backend_url="http://backend", backend_token=""))
+            self.assertEqual(d2["source"], "receipt")
+            self.assertEqual(calls[-1][1]["files"]["file"][2], "image/png")
+            self.assertNotIn("Authorization", calls[-1][1]["headers"])
+
+            for resp in (self._Resp(502, {"ok": False}), self._Resp(200, {"ok": True, "data": "x"}),
+                         self._Resp(200, None, bad_json=True), RuntimeError("сеть")):
+                state["resp"] = resp
+                self.assertIsNone(run(ai_bridge.parse_receipt_photo(b"img", "now",
+                                                                    backend_url="http://backend", backend_token="")))
+            self.assertIsNone(run(ai_bridge.parse_receipt_photo(b"img", "now", backend_url="", backend_token="")))
+
+    def test_env_fallback_for_backend_params(self):
+        import ai_bridge
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"BACKEND_URL": "http://env-backend/", "BACKEND_TOKEN": "envtok",
+                                     "PARSE_TIMEOUT_SECONDS": "77"}, clear=False):
+            url, token, timeout = ai_bridge._backend_params(None, None, None)
+            self.assertEqual(url, "http://env-backend")
+            self.assertEqual(token, "envtok")
+            self.assertEqual(timeout, 77.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

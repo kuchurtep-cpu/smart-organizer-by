@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import io
 import json
 import logging
 import math
@@ -32,7 +33,7 @@ from aiogram.types import (
     ReplyKeyboardMarkup, WebAppInfo,
 )
 
-from ai_bridge import parse_phrase
+from ai_bridge import parse_phrase, parse_receipt_photo, transcribe_voice
 from config import Config, get_config
 from local_parser import normalize_numbers
 from reminders import ReminderScheduler
@@ -632,6 +633,13 @@ async def _save_ai_products(draft: dict, user_id: int, storage: Storage, now_iso
     return saved
 
 
+async def _present_draft(message: Message, draft: dict, now: datetime, user_id: int, src: str) -> None:
+    """Кладёт черновик в _pending и отправляет превью с кнопками «Записать»/«Отмена»."""
+    token = secrets.token_hex(6)
+    _remember_pending(token, user_id, draft)
+    await message.answer(_draft_preview(draft, now, src), reply_markup=_draft_keyboard(draft, token))
+
+
 @router.message(F.text & ~F.text.startswith("/"))
 async def on_text(message: Message, storage: Storage, cfg: Config) -> None:
     if not await _check_access(message, storage, cfg):
@@ -641,10 +649,132 @@ async def on_text(message: Message, storage: Storage, cfg: Config) -> None:
     my_products = await _user_catalog(storage, user_id)
     draft = await parse_phrase(message.text, now, cfg.backend_url, cfg.backend_token, cfg.parse_timeout,
                                user_products=my_products)
-    token = secrets.token_hex(6)
-    _remember_pending(token, user_id, draft)
     src = f"ИИ: {draft.get('model')}" if draft.get("source") == "ai" else "Локальный разбор"
-    await message.answer(_draft_preview(draft, now, src), reply_markup=_draft_keyboard(draft, token))
+    await _present_draft(message, draft, now, user_id, src)
+
+
+# --- голосовые сообщения и фото чеков ---
+
+async def _typing(bot, message: Message) -> None:
+    """Показывает «печатает…»; любые проблемы с Telegram/заглушками не срывают обработку."""
+    chat = getattr(message, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    if chat_id is None:
+        return
+    target = bot if bot is not None else getattr(message, "bot", None)
+    if target is None:
+        return
+    try:
+        await target.send_chat_action(chat_id, "typing")
+    except Exception:
+        log.debug("Не удалось отправить chat action typing", exc_info=True)
+
+
+async def _download_bytes(bot, message: Message, file_obj) -> bytes:
+    """Скачивает файл Telegram в память (BytesIO)."""
+    target = bot if bot is not None else getattr(message, "bot", None)
+    if target is None:
+        raise RuntimeError("Недоступен клиент Telegram для скачивания файла")
+    buf = io.BytesIO()
+    result = None
+    try:
+        result = await target.download(file_obj, destination=buf)
+    except TypeError:
+        try:
+            result = await target.download(file_obj.file_id, destination=buf)
+        except TypeError:
+            result = await target.download(file_obj.file_id)
+    data = buf.getvalue()
+    if not data and isinstance(result, (bytes, bytearray)):
+        data = bytes(result)
+    return data
+
+
+@router.message(F.voice)
+async def on_voice(message: Message, storage: Storage, cfg: Config, bot: Bot) -> None:
+    if not await _check_access(message, storage, cfg):
+        return
+    voice = getattr(message, "voice", None)
+    if voice is None:
+        return
+    try:
+        duration = float(getattr(voice, "duration", 0) or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if duration > 60:
+        await message.answer(
+            "⚠️ Голосовое сообщение слишком длинное (больше 60 секунд). "
+            "Запишите покороче или отправьте текст."
+        )
+        return
+    user_id = message.from_user.id if message.from_user else 0
+    await _typing(bot, message)
+    try:
+        audio_bytes = await _download_bytes(bot, message, voice)
+    except Exception:
+        log.exception("Не удалось скачать голосовое сообщение user_id=%s", user_id)
+        await message.answer("⚠️ Не удалось скачать голосовое сообщение. Попробуйте ещё раз.")
+        return
+    try:
+        text = await transcribe_voice(audio_bytes, "voice.ogg", backend_url=cfg.backend_url,
+                                      backend_token=cfg.backend_token, timeout=cfg.parse_timeout)
+    except Exception:
+        log.exception("Ошибка распознавания голосового user_id=%s", user_id)
+        text = None
+    text = (text or "").strip()
+    if not text:
+        await message.answer(
+            "⚠️ Не удалось распознать голосовое. Проверьте связь с бэкендом (WHISPER_MODEL) "
+            "или напишите сообщение текстом."
+        )
+        return
+    await message.answer(f"🎤 «{html.escape(text)}»")
+    now = datetime.now(cfg.tz)
+    my_products = await _user_catalog(storage, user_id)
+    draft = await parse_phrase(text, now, cfg.backend_url, cfg.backend_token, cfg.parse_timeout,
+                               user_products=my_products)
+    src = f"ИИ: {draft.get('model')}" if draft.get("source") == "ai" else "Локальный разбор"
+    await _present_draft(message, draft, now, user_id, src)
+
+
+@router.message(F.photo)
+async def on_photo(message: Message, storage: Storage, cfg: Config, bot: Bot) -> None:
+    if not await _check_access(message, storage, cfg):
+        return
+    photos = getattr(message, "photo", None) or []
+    if not photos:
+        await message.answer("⚠️ Не удалось получить фото. Отправьте чек ещё раз.")
+        return
+    user_id = message.from_user.id if message.from_user else 0
+    now = datetime.now(cfg.tz)
+    await _typing(bot, message)
+    try:
+        photo_bytes = await _download_bytes(bot, message, photos[-1])
+    except Exception:
+        log.exception("Не удалось скачать фото чека user_id=%s", user_id)
+        await message.answer("⚠️ Не удалось скачать фото. Попробуйте ещё раз.")
+        return
+    try:
+        draft = await parse_receipt_photo(
+            photo_bytes, now.replace(microsecond=0).isoformat(),
+            backend_url=cfg.backend_url, backend_token=cfg.backend_token, timeout=cfg.parse_timeout,
+        )
+    except Exception:
+        log.exception("Ошибка разбора фото чека user_id=%s", user_id)
+        draft = None
+    if not isinstance(draft, dict) or not draft:
+        await message.answer(
+            "⚠️ Не удалось распознать чек. Сфотографируйте чек целиком (с QR-кодом и итогом) "
+            "или запишите расход текстом, например: «Евроопт 25.40»."
+        )
+        return
+    draft = dict(draft)
+    draft["type"] = "expense"
+    draft.setdefault("source", "receipt")
+    if not draft.get("title"):
+        draft["title"] = draft.get("shop") or "Чек"
+    src = f"ИИ: {draft.get('model')}" if draft.get("model") else "Чек: QR/OCR"
+    await _present_draft(message, draft, now, user_id, src)
 
 
 def _positive_amount(value) -> float | None:
@@ -656,6 +786,24 @@ def _positive_amount(value) -> float | None:
     if not math.isfinite(amount) or amount <= 0:
         return None
     return amount
+
+
+def _draft_amount(draft: dict) -> float | None:
+    """Сумма расхода: amount_byn (канон) или amount (ответ чека/ИИ)."""
+    for key in ("amount_byn", "amount"):
+        amt = _positive_amount(draft.get(key))
+        if amt is not None:
+            return amt
+    return None
+
+
+def _draft_store(draft: dict) -> str | None:
+    """Магазин расхода: store (канон) или shop (ответ чека)."""
+    raw = draft.get("store") or draft.get("shop")
+    if raw is None:
+        return None
+    text = " ".join(str(raw).split()).strip()
+    return text[:120] or None
 
 
 def _remember_pending(token: str, user_id: int, draft: dict) -> None:
@@ -672,14 +820,42 @@ def _draft_preview(draft: dict, now: datetime, src: str) -> str:
     title = draft.get("title") or "(без названия)"
     lines.append(f"Название: {html.escape(str(title))}")
     if t == "expense":
-        amt = _positive_amount(draft.get("amount_byn"))
+        amt = _draft_amount(draft)
         lines.append(f"Сумма: {fmt_byn(round(amt * 100)) if amt is not None else '— (впишите через /spent)'} BYN")
         if draft.get("category"):
             lines.append(f"Категория: {html.escape(str(draft['category']))}")
-        if draft.get("store"):
-            lines.append(f"Магазин: {html.escape(str(draft['store']))}")
+        store = _draft_store(draft)
+        if store:
+            lines.append(f"Магазин: {html.escape(store)}")
         if draft.get("date"):
             lines.append(f"Дата: {html.escape(str(draft['date']))}")
+        items = draft.get("items") or []
+        if items:
+            parts = []
+            for it in items[:15]:
+                if not isinstance(it, dict):
+                    continue
+                name = str(it.get("name") or "?").strip()
+                qty = it.get("qty")
+                unit = str(it.get("unit") or "шт").strip()
+                price = _positive_amount(it.get("price") if it.get("price") is not None else it.get("price_byn"))
+                part = name
+                if qty not in (None, ""):
+                    try:
+                        qty_f = float(qty)
+                    except (TypeError, ValueError):
+                        qty_f = None
+                    if qty_f is not None and qty_f != 1:
+                        part += f" {qty_f:g}{unit}"
+                    elif qty_f == 1 and unit and unit != "шт":
+                        part += f" 1{unit}"
+                if price is not None:
+                    part += f" — {fmt_byn(round(price * 100))} BYN"
+                parts.append(html.escape(part))
+            if parts:
+                lines.append("Позиции: " + "; ".join(parts))
+            if len(items) > 15:
+                lines.append(f"… и ещё {len(items) - 15} поз.")
     elif t == "shopping":
         items = draft.get("items") or []
         if items:
@@ -777,10 +953,11 @@ async def _save_draft(draft: dict, user_id: int, now: datetime, storage: Storage
     title = str(draft.get("title") or "").strip()[:160] or "(без названия)"
 
     if t == "expense":
-        amt = _positive_amount(draft.get("amount_byn"))
+        amt = _draft_amount(draft)
         if amt is None:
             return "⚠️ Сумма не указана — расход не записан. Отправьте фразу с суммой или используйте /spent."
         kopeks = round(amt * 100)
+        store = _draft_store(draft)
         spent_at = now_iso
         draft_date = str(draft.get("date") or "").strip()
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", draft_date):
@@ -790,12 +967,44 @@ async def _save_draft(draft: dict, user_id: int, now: datetime, storage: Storage
             except ValueError:
                 pass
         await storage.add_expense(user_id, kopeks, draft.get("category") or "Другое",
-                                  draft.get("store"), title, spent_at)
-        if draft.get("store") or title:
-            await storage.remember_price(user_id, title, kopeks, draft.get("store"), now_iso)
+                                  store, title, spent_at)
+        receipt_items = [
+            it for it in (draft.get("items") or [])
+            if isinstance(it, dict) and str(it.get("name") or "").strip()
+        ]
+        bought_names: list[str] = []
+        prices_saved = 0
+        if receipt_items:
+            # Чек: сохраняем цену каждой позиции и вычёркиваем совпавшие покупки.
+            for it in receipt_items:
+                name = str(it.get("name") or "").strip()[:120]
+                if not name:
+                    continue
+                raw_price = it.get("price") if it.get("price") is not None else it.get("price_byn")
+                price = _positive_amount(raw_price)
+                if price is not None:
+                    p_kopeks = round(price * 100)
+                    if p_kopeks > 0:
+                        await storage.remember_price(user_id, name, p_kopeks, store, now_iso)
+                        prices_saved += 1
+                matched = await storage.buy_item(user_id, name, now_iso) or []
+                for row in matched:
+                    try:
+                        row_name = str(row["name"])
+                    except (KeyError, IndexError, TypeError):
+                        row_name = ""
+                    if row_name and row_name not in bought_names:
+                        bought_names.append(row_name)
+        elif store or title:
+            await storage.remember_price(user_id, title, kopeks, store, now_iso)
             # купленный товар убирается из списка покупок (как в веб-приложении)
             await storage.buy_item(user_id, title, now_iso)
-        return f"💸 Расход записан: {fmt_byn(kopeks)} BYN · {html.escape(draft.get('category') or 'Другое')}"
+        note = f"💸 Расход записан: {fmt_byn(kopeks)} BYN · {html.escape(draft.get('category') or 'Другое')}"
+        if prices_saved:
+            note += f"\n🏷 Цены сохранены по позициям: {prices_saved}"
+        if bought_names:
+            note += "\n🛒 Вычеркнуто из покупок: " + html.escape(", ".join(bought_names))
+        return note
 
     if t == "shopping":
         items = draft.get("items") or []

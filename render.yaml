@@ -1,0 +1,43 @@
+# Blueprint для Render (https://render.com) — бесплатный HTTPS-бэкенд SmartLife BY.
+#
+# Как применить:
+#   Render Dashboard -> New + -> Blueprint -> выбрать репозиторий smart-organizer-by -> Apply.
+# Render прочитает этот файл и создаст веб-сервис. Секретные значения (sync: false)
+# нужно будет вписать в форме: AI_API_KEY = токен шлюза (GATEWAY_TOKEN),
+# API_TOKEN = токен доступа к API (тот же, что в приложении).
+#
+# После деплоя адрес сервиса появится в дашборде: https://smartlife-api-XXXX.onrender.com
+# Его нужно указать в приложении (Настройки -> URL ИИ-бэкенда) и в bot/.env (BACKEND_URL).
+services:
+  - type: web
+    name: smartlife-api
+    runtime: python
+    region: frankfurt
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      # LLM: шлюз Cloudflare Workers -> Gemini (см. gateway/README.md)
+      - key: AI_BASE_URL
+        value: https://smartlife-gateway.kuchurtep.workers.dev/v1
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: AI_TIMEOUT_SECONDS
+        value: "90"
+      # Доступ к API: клиент шлёт Authorization: Bearer <API_TOKEN>
+      - key: API_TOKEN
+        sync: false
+      # Браузерные источники (GitHub Pages)
+      - key: CORS_ORIGINS
+        value: https://kuchurtep-cpu.github.io
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "60"
+      # На бесплатном Render (512 МБ RAM) Whisper не тянем — голос обрабатывается локально
+      - key: WHISPER_MODEL
+        value: ""
+      - key: TRUSTED_PROXIES
+        value: ""

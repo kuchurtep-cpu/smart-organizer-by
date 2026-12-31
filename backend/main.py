@@ -2,26 +2,46 @@
 
 Запуск:  uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 Эндпоинты:
-  GET  /health  — проверка связи и настроек ИИ
-  POST /parse   — {"text": "...", "now": "ISO-время", "context": "..."} -> структурированный черновик записи
+  GET  /health        — проверка связи и настроек ИИ
+  POST /parse         — {"text": "...", "now": "ISO-время", "context": "..."} -> структурированный черновик записи
+  POST /transcribe    — multipart file (ogg/mp3/wav до 10 МБ) -> {"ok": true, "text": "..."} (faster-whisper, локально)
+  POST /parse-receipt — multipart file (фото чека до 10 МБ) + now -> нормализованный расход с позициями (QR СКНО + OCR + LLM)
 Сервер не хранит персональные данные: запись в журналы делает сам пользователь в браузере после подтверждения.
 """
 from __future__ import annotations
 
+import asyncio
+import datetime
 import hmac
+import logging
 import os
 import time
 from collections import defaultdict, deque
 from ipaddress import ip_address, ip_network
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from ai_parser import AIConfigError, AIUpstreamError, get_settings, is_configured, parse_with_ai
+from ai_parser import (
+    AIConfigError, AIUpstreamError, get_settings, is_configured, parse_receipt_text, parse_with_ai,
+)
+from receipt_parser import (
+    ALLOWED_IMAGE_EXTENSIONS, ReceiptOCRError, ReceiptOCRNotConfigured,
+    extract_qr_data, extract_text_ocr,
+)
+from transcriber import (
+    ALLOWED_AUDIO_EXTENSIONS, MAX_AUDIO_BYTES, TranscriptionError, WhisperNotConfigured,
+    is_configured as whisper_configured, transcribe_audio,
+)
+
+log = logging.getLogger("smartlife.backend")
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 МБ на аудио/изображение
 
 load_dotenv()
 
@@ -128,23 +148,13 @@ class ParseRequest(BaseModel):
     context: str | None = Field(default=None, max_length=600)
 
 
-@app.get("/")
-async def root() -> dict[str, Any]:
-    return {"service": APP_NAME, "version": VERSION, "docs": "/docs", "endpoints": ["/health", "/parse"]}
-
-
-@app.get("/health")
-async def health() -> dict[str, Any]:
-    s = get_settings()
-    return {"ok": True, "service": APP_NAME, "version": VERSION, "ai_configured": is_configured(), "model": s["model"] or None}
-
-
-@app.post("/parse")
-async def parse(request: ParseRequest, req: Request, authorization: str | None = Header(default=None)) -> Any:
+def _check_token(authorization: str | None) -> None:
     expected_token = os.getenv("API_TOKEN", "").strip()
     if expected_token and not hmac.compare_digest(authorization or "", f"Bearer {expected_token}"):
         raise HTTPException(status_code=401, detail="Неверный или отсутствующий токен API")
 
+
+def _rate_limited(req: Request) -> JSONResponse | None:
     client_key = resolve_client_ip(
         req.client.host if req.client else "",
         req.headers.get("x-forwarded-for"),
@@ -156,6 +166,42 @@ async def parse(request: ParseRequest, req: Request, authorization: str | None =
             headers={"Retry-After": "60"},
             content={"ok": False, "error": "rate_limited", "fallback": True, "detail": "Слишком много запросов. Попробуйте через минуту — или используйте локальный разбор."},
         )
+    return None
+
+
+async def _read_upload(file: UploadFile, allowed_extensions: set[str], kind: str) -> tuple[bytes, str]:
+    """Проверяет расширение/размер загруженного файла (не больше 10 МБ)."""
+    filename = (file.filename or "").strip()
+    ext = Path(filename).suffix.lower()
+    if ext not in allowed_extensions:
+        allowed = ", ".join(sorted(allowed_extensions))
+        raise HTTPException(status_code=422, detail=f"Неподдерживаемый формат {kind}: нужен один из {allowed}")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"{kind.capitalize()} больше 10 МБ")
+    if not data:
+        raise HTTPException(status_code=422, detail=f"Пустой {kind}-файл")
+    return data, filename
+
+
+@app.get("/")
+async def root() -> dict[str, Any]:
+    return {"service": APP_NAME, "version": VERSION, "docs": "/docs",
+            "endpoints": ["/health", "/parse", "/transcribe", "/parse-receipt"]}
+
+
+@app.get("/health")
+async def health() -> dict[str, Any]:
+    s = get_settings()
+    return {"ok": True, "service": APP_NAME, "version": VERSION, "ai_configured": is_configured(), "model": s["model"] or None}
+
+
+@app.post("/parse")
+async def parse(request: ParseRequest, req: Request, authorization: str | None = Header(default=None)) -> Any:
+    _check_token(authorization)
+    limited = _rate_limited(req)
+    if limited is not None:
+        return limited
 
     text = request.text.strip()
     if not text:
@@ -168,6 +214,97 @@ async def parse(request: ParseRequest, req: Request, authorization: str | None =
         return JSONResponse(status_code=503, content={"ok": False, "error": "ai_not_configured", "fallback": True, "detail": str(exc)})
     except AIUpstreamError as exc:
         return JSONResponse(status_code=502, content={"ok": False, "error": "ai_unavailable", "fallback": True, "detail": str(exc)})
+
+
+@app.post("/transcribe")
+async def transcribe_endpoint(
+    req: Request,
+    file: UploadFile = File(...),
+    authorization: str | None = Header(default=None),
+) -> Any:
+    """Голосовое сообщение -> текст (faster-whisper локально). Тело: multipart/form-data, поле file."""
+    _check_token(authorization)
+    limited = _rate_limited(req)
+    if limited is not None:
+        return limited
+    data, filename = await _read_upload(file, ALLOWED_AUDIO_EXTENSIONS, "аудио")
+    if len(data) > MAX_AUDIO_BYTES:  # страховка, если лимиты разойдутся
+        raise HTTPException(status_code=413, detail="Аудио больше 10 МБ")
+    if not whisper_configured():
+        return JSONResponse(
+            status_code=503,
+            content={"ok": False, "error": "whisper_not_configured", "fallback": True,
+                     "detail": "WHISPER_MODEL не задан — голосовой ввод отключён"},
+        )
+    try:
+        text = await transcribe_audio(data, filename)
+    except WhisperNotConfigured as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"ok": False, "error": "whisper_not_configured", "fallback": True, "detail": str(exc)},
+        )
+    except TranscriptionError as exc:
+        return JSONResponse(
+            status_code=502,
+            content={"ok": False, "error": "transcription_failed", "fallback": True, "detail": str(exc)},
+        )
+    return {"ok": True, "text": text}
+
+
+@app.post("/parse-receipt")
+async def parse_receipt_endpoint(
+    req: Request,
+    file: UploadFile = File(...),
+    now: str | None = Form(default=None),
+    authorization: str | None = Header(default=None),
+) -> Any:
+    """Фото чека -> нормализованный расход. Тело: multipart/form-data (file, now)."""
+    _check_token(authorization)
+    limited = _rate_limited(req)
+    if limited is not None:
+        return limited
+    data, _filename = await _read_upload(file, ALLOWED_IMAGE_EXTENSIONS, "изображение")
+    if now is not None and len(now.strip()) > 40:
+        raise HTTPException(status_code=422, detail="Слишком длинное поле now")
+    now_iso = (now or "").strip() or datetime.datetime.now().astimezone().replace(microsecond=0).isoformat()
+
+    try:
+        qr_meta = await asyncio.to_thread(extract_qr_data, data)
+    except Exception:  # QR — необязательный источник: без него парсим по OCR
+        log.warning("Не удалось извлечь QR из чека", exc_info=True)
+        qr_meta = {}
+    if not isinstance(qr_meta, dict):
+        qr_meta = {}
+
+    try:
+        ocr_text = await asyncio.to_thread(extract_text_ocr, data)
+    except ReceiptOCRNotConfigured as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"ok": False, "error": "ocr_not_configured", "fallback": True, "detail": str(exc)},
+        )
+    except ReceiptOCRError as exc:
+        return JSONResponse(
+            status_code=502,
+            content={"ok": False, "error": "ocr_failed", "fallback": True, "detail": str(exc)},
+        )
+
+    if not (ocr_text or "").strip() and not qr_meta.get("raw"):
+        raise HTTPException(status_code=422, detail="Не удалось распознать чек: на фото нет QR-кода и читаемого текста")
+
+    try:
+        result = await parse_receipt_text(ocr_text or "", qr_meta, now_iso)
+        return {"ok": True, "source": "ai", "model": result["model"], "data": result["data"]}
+    except AIConfigError as exc:
+        return JSONResponse(
+            status_code=503,
+            content={"ok": False, "error": "ai_not_configured", "fallback": True, "detail": str(exc)},
+        )
+    except AIUpstreamError as exc:
+        return JSONResponse(
+            status_code=502,
+            content={"ok": False, "error": "ai_unavailable", "fallback": True, "detail": str(exc)},
+        )
 
 
 if __name__ == "__main__":

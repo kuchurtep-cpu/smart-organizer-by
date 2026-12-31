@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -217,26 +218,27 @@ def sanitize_payload(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-async def parse_with_ai(text: str, now_iso: str | None = None, context: str | None = None) -> dict[str, Any]:
+async def _chat_json(system_prompt: str, user_message: str, max_tokens: int = 3000) -> tuple[str, str]:
+    """Запрос к LLM со строгим JSON-ответом. Возвращает (сырой_контент, имя_модели)."""
     s = get_settings()
     if not s["model"]:
         raise AIConfigError("AI_MODEL не задан. Укажите модель в backend/.env (например, из LM Studio).")
     client = AsyncOpenAI(base_url=s["base_url"], api_key=s["api_key"], timeout=s["timeout"], max_retries=0)
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": build_user_message(text, now_iso, context)},
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_message},
     ]
     try:
         extra = {"extra_body": {"thinking": {"type": "disabled"}}} if s["disable_thinking"] else {}
         try:
             completion = await client.chat.completions.create(
-                model=s["model"], messages=messages, temperature=0, max_tokens=3000,
+                model=s["model"], messages=messages, temperature=0, max_tokens=max_tokens,
                 response_format={"type": "json_object"}, **extra,
             )
         except BadRequestError:
             # часть локальных моделей/серверов не поддерживает response_format
             completion = await client.chat.completions.create(
-                model=s["model"], messages=messages, temperature=0, max_tokens=3000, **extra,
+                model=s["model"], messages=messages, temperature=0, max_tokens=max_tokens, **extra,
             )
     except Exception as exc:  # сетевые ошибки, таймауты, 401/429/5xx провайдера
         raise AIUpstreamError(f"Провайдер ИИ недоступен: {type(exc).__name__}: {str(exc)[:200]}") from exc
@@ -249,9 +251,188 @@ async def parse_with_ai(text: str, now_iso: str | None = None, context: str | No
         content = completion.choices[0].message.content or ""
     except (AttributeError, IndexError, TypeError) as exc:
         raise AIUpstreamError("Неожиданный формат ответа провайдера") from exc
+    return content, s["model"]
+
+
+async def parse_with_ai(text: str, now_iso: str | None = None, context: str | None = None) -> dict[str, Any]:
+    content, model = await _chat_json(SYSTEM_PROMPT, build_user_message(text, now_iso, context))
     data = sanitize_payload(extract_json(content))
     if data.get("type") == "food":
         # Единая иерархия: известные продукты получают КБЖУ справочника (как в вебе и боте),
         # а оценка ИИ остаётся только для сложных/отсутствующих блюд.
         data = resolve_food_draft(data)
-    return {"data": data, "model": s["model"]}
+    return {"data": data, "model": model}
+
+
+# --- Кассовые чеки ---
+
+RECEIPT_SYSTEM_PROMPT = """Ты — парсер кассовых чеков Беларуси для личного органайзера SmartLife BY (валюта BYN).
+На вход приходят текст с кассовой ленты (OCR, могут быть ошибки распознавания) и приоритетные данные QR-кода СКНО (если есть).
+Преврати чек в СТРОГО ВАЛИДНЫЙ JSON без markdown и комментариев.
+
+Схема ответа:
+{
+  "type": "expense",
+  "amount": число (итоговая сумма чека в BYN) или null,
+  "shop": "Евроопт" | "Копеечка" | "Хит!" | "Доброном" | "Санта" | "Соседи" | "Корона" | "Green" | "Мила" | другое название сети | null,
+  "category": "Продукты" | "Кафе и доставка" | "Транспорт" | "Жильё и ЖКХ" | "Здоровье и аптека" | "Одежда и обувь" | "Развлечения" | "Связь и интернет" | "Быт и товары" | "Дети" | "Другое",
+  "date": "YYYY-MM-DD",
+  "items": [ {"name": "...", "qty": 1, "unit": "шт", "price": число_или_null} ],
+  "confidence": число от 0 до 1
+}
+
+Правила:
+1. type всегда "expense". amount — итоговая сумма чека в BYN (2 руб 50 коп = 2.50). Если в QR передана сумма — она ПРИОРИТЕТНЕЕ текста чека. Не выдумывай сумму: если её нет ни в QR, ни в чеке — null.
+2. shop — название магазина/сети. Нормализуй к списку: «Евроопт» (Evroopt), «Копеечка», «Хит!» (Hit), «Доброном» (Dobronom), «Санта» (Santa), «Соседи», «Корона», «Green», «Мила». Если сеть не из списка — верни название с чека как есть.
+3. category — «Продукты» для продуктовых магазинов/чеков с продуктами; для аптеки — «Здоровье и аптека», для хозтоваров — «Быт и товары» и т.п.
+4. date — дата покупки YYYY-MM-DD. Если в QR есть дата — бери её (приоритет). Иначе возьми дату с чека; если не видно — текущую дату из сообщения (now).
+5. items — все товарные позиции из чека: name (очищенное название без артикулов и цен), qty (количество, по умолчанию 1), unit («шт», «кг», «г», «л», «мл», «упак» и т.п.), price — цена за ЕДИНИЦУ товара в BYN (не сумма строки). Если позиция весовая (например 0.456 кг по цене за кг) — qty=0.456, unit="кг", price=цена за кг. Не включай в items итоги, скидки, оплату, номера карт и служебные строки.
+6. Никаких медицинских диагнозов и советов. Не придумывай товары, которых нет в тексте чека.
+7. Отвечай ТОЛЬКО JSON-объектом.
+"""
+
+# Нормализация названий сетей: каноническое название + варианты написания в OCR/чеке.
+SHOP_ALIASES: list[tuple[str, tuple[str, ...]]] = [
+    ("Евроопт", ("евроопт", "евро опт", "evroopt", "еоп")),
+    ("Копеечка", ("копеечка", "копейка", "kopeechka", "kopechka", "kopeika")),
+    ("Хит!", ("хит", "hit")),
+    ("Доброном", ("доброном", "dobronom")),
+    ("Санта", ("санта", "santa")),
+    ("Соседи", ("соседи", "sosedi")),
+    ("Корона", ("корона", "korona")),
+    ("Green", ("green", "грин", "гринн")),
+    ("Мила", ("мила", "mila")),
+]
+
+
+def normalize_shop(raw: Any) -> str | None:
+    """Приводит название сети к каноническому виду («Евроопт», «Хит!», «Green» и т.д.)."""
+    if raw is None:
+        return None
+    text = " ".join(str(raw).split()).strip()
+    if not text:
+        return None
+    low = text.lower().replace("ё", "е")
+    low_clean = re.sub(r"[^a-zа-я0-9]+", " ", low).strip()
+    for canonical, aliases in SHOP_ALIASES:
+        if low_clean == canonical.lower().replace("!", "").replace("ё", "е"):
+            return canonical
+    for canonical, aliases in SHOP_ALIASES:
+        for alias in aliases:
+            a = alias.replace("ё", "е")
+            if len(a) >= 5:
+                if a in low:
+                    return canonical
+            elif re.search(r"(?<![a-zа-я0-9])" + re.escape(a) + r"(?![a-zа-я0-9])", low):
+                return canonical
+    return text[:60]
+
+
+def _norm_date(value: Any) -> str | None:
+    s = _text(value, 40)
+    if not s:
+        return None
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", s)
+    if m:
+        try:
+            datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            return m.group(0)
+        except ValueError:
+            return None
+    m = re.match(r"^(\d{1,2})[./](\d{1,2})[./](\d{4})$", s)
+    if m:
+        try:
+            datetime.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+            return f"{int(m.group(3)):04d}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+        except ValueError:
+            return None
+    return None
+
+
+def sanitize_receipt(raw: dict[str, Any], qr_meta: dict[str, Any] | None = None,
+                     now_iso: str | None = None) -> dict[str, Any]:
+    """Нормализует ответ LLM по чеку; реквизиты QR (сумма, дата, УНП) имеют приоритет."""
+    if not isinstance(raw, dict):
+        raise AIUpstreamError("Ответ модели не является объектом")
+    qr = qr_meta if isinstance(qr_meta, dict) else {}
+
+    items: list[dict[str, Any]] = []
+    raw_items = raw.get("items") if isinstance(raw.get("items"), list) else []
+    for it in raw_items[:60]:
+        if not isinstance(it, dict):
+            continue
+        name = _text(it.get("name") or it.get("title") or it.get("product"), 120)
+        if not name:
+            continue
+        qty = _num(it.get("qty", it.get("quantity")), 0.001, 10_000) or 1.0
+        unit = _text(it.get("unit"), 10) or "шт"
+        price = _num(it.get("price", it.get("price_byn", it.get("unit_price"))), 0, 1_000_000)
+        items.append({
+            "name": name,
+            "qty": qty,
+            "unit": unit,
+            "price": round(price, 2) if price is not None else None,
+        })
+
+    qr_amount = _num(qr.get("amount"), 0, 10_000_000)
+    amount = qr_amount if qr_amount is not None else _num(
+        raw.get("amount", raw.get("amount_byn", raw.get("total"))), 0, 10_000_000
+    )
+    if amount is None and items and all(it["price"] is not None for it in items):
+        amount = round(sum(it["qty"] * it["price"] for it in items), 2)
+
+    qr_date = _norm_date(qr.get("date")) or _norm_date(qr.get("datetime"))
+    date = qr_date or _norm_date(raw.get("date")) or _norm_date(now_iso) or _norm_date(now_iso[:10] if now_iso else None)
+    qr_time = _text(qr.get("time"), 10)
+    time_val = qr_time if re.fullmatch(r"\d{2}:\d{2}", qr_time or "") else (_text(raw.get("time"), 10) or None)
+    if time_val and not re.fullmatch(r"\d{2}:\d{2}", time_val):
+        time_val = None
+
+    shop = normalize_shop(qr.get("shop")) or normalize_shop(raw.get("shop") or raw.get("store"))
+    category = _text(raw.get("category"), 60) or ("Продукты" if shop else "Другое")
+    confidence = _num(raw.get("confidence"), 0, 1)
+    if confidence is None:
+        confidence = 0.6
+    title = _text(raw.get("title"), 120) or shop or "Чек"
+    unp = _clean_unp(qr.get("unp")) or _clean_unp(raw.get("unp"))
+
+    return {
+        "type": "expense",
+        "title": title,
+        "amount": amount,
+        "amount_byn": amount,
+        "shop": shop,
+        "store": shop,
+        "category": category,
+        "date": date,
+        "time": time_val,
+        "unp": unp,
+        "items": items,
+        "confidence": confidence,
+    }
+
+
+def _clean_unp(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    digits = re.sub(r"\D", "", str(raw))
+    return digits if len(digits) == 9 else None
+
+
+async def parse_receipt_text(ocr_text: str, qr_meta: dict[str, Any], now: str) -> dict[str, Any]:
+    """Разбирает текст чека и QR-метаданные через LLM. Возвращает {"data": ..., "model": ...}."""
+    qr = qr_meta if isinstance(qr_meta, dict) else {}
+    qr_for_prompt = {
+        k: qr.get(k) for k in ("skno", "date", "time", "amount", "unp", "shop")
+        if qr.get(k) not in (None, "", False)
+    }
+    qr_json = json.dumps(qr_for_prompt, ensure_ascii=False) if qr_for_prompt else "нет"
+    user_message = (
+        f"Текущее локальное время пользователя (now): {now or 'не указано'}.\n"
+        f"Приоритетные данные QR (СКНО): {qr_json}.\n"
+        f"Текст чека (OCR):\n{(ocr_text or '').strip()}\n"
+        "Верни только JSON."
+    )
+    content, model = await _chat_json(RECEIPT_SYSTEM_PROMPT, user_message, max_tokens=3000)
+    data = sanitize_receipt(extract_json(content), qr, now)
+    return {"data": data, "model": model}

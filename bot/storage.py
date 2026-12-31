@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 import sys
 import uuid
 from datetime import datetime
@@ -460,8 +461,21 @@ class Storage:
             "SELECT * FROM shopping WHERE user_id=? AND bought=0", (user_id,)
         ) as cur:
             all_rows = await cur.fetchall()
-        needle = name_part.lower()
-        rows = [r for r in all_rows if needle in r["name"].lower()]
+        needle = str(name_part or "").strip().lower()
+        if not needle:
+            return []
+        rows = []
+        for r in all_rows:
+            row_name = str(r["name"] or "").lower()
+            if not row_name:
+                continue
+            # Прямое вхождение («молок» -> «Молоко 1 л») или название из списка
+            # целиком входит в название из чека («Молоко» в «Молоко 1 л»), но
+            # только по границе слова, чтобы «соль» не совпадала с «фасоль».
+            if needle in row_name or re.search(
+                r"(?<!\w)" + re.escape(row_name) + r"(?!\w)", needle
+            ):
+                rows.append(r)
         if rows:
             ts = now_iso or datetime.now().replace(microsecond=0).isoformat()
             rev = await self.bump_rev(user_id)

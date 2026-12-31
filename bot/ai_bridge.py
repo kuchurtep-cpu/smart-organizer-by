@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+import mimetypes
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -59,6 +61,88 @@ async def parse_phrase(text: str, now: datetime, backend_url: str = "", backend_
     return _finalize(local, user_products, base_products)
 
 
+def _backend_params(backend_url: str | None, backend_token: str | None,
+                    timeout: float | None) -> tuple[str, str, float]:
+    """Параметры бэкенда: явные аргументы, иначе из окружения (bot/.env)."""
+    url = (backend_url if backend_url is not None else os.getenv("BACKEND_URL", "")).strip().rstrip("/")
+    token = (backend_token if backend_token is not None else os.getenv("BACKEND_TOKEN", "")).strip()
+    if timeout is None:
+        try:
+            timeout = float(os.getenv("PARSE_TIMEOUT_SECONDS", "60"))
+        except ValueError:
+            timeout = 60.0
+        if not (timeout > 0):
+            timeout = 60.0
+    return url, token, float(timeout)
+
+
+def _auth_headers(backend_token: str) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if backend_token:
+        headers["Authorization"] = f"Bearer {backend_token}"
+    return headers
+
+
+async def transcribe_voice(audio_bytes: bytes, filename: str = "voice.ogg", *,
+                           backend_url: str | None = None, backend_token: str | None = None,
+                           timeout: float | None = None) -> str | None:
+    """Отправляет голосовое на POST /transcribe. Возвращает текст или None при любой ошибке."""
+    url, token, tmo = _backend_params(backend_url, backend_token, timeout)
+    if not url or not audio_bytes:
+        return None
+    ctype = mimetypes.guess_type(filename or "voice.ogg")[0] or "audio/ogg"
+    files = {"file": (filename or "voice.ogg", audio_bytes, ctype)}
+    try:
+        async with httpx.AsyncClient(timeout=tmo) as client:
+            resp = await client.post(f"{url}/transcribe", files=files, headers=_auth_headers(token))
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        if isinstance(data, dict) and data.get("ok") and isinstance(data.get("text"), str):
+            text = " ".join(data["text"].split())
+            return text or None
+    except Exception:
+        pass
+    return None
+
+
+def _image_mime(photo_bytes: bytes, filename: str) -> str:
+    if photo_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if photo_bytes[:4] == b"RIFF" and photo_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return mimetypes.guess_type(filename or "receipt.jpg")[0] or "image/jpeg"
+
+
+async def parse_receipt_photo(photo_bytes: bytes, now_iso: str, *,
+                              backend_url: str | None = None, backend_token: str | None = None,
+                              timeout: float | None = None) -> dict[str, Any] | None:
+    """Отправляет фото чека на POST /parse-receipt. Возвращает черновик расхода или None."""
+    url, token, tmo = _backend_params(backend_url, backend_token, timeout)
+    if not url or not photo_bytes:
+        return None
+    ext = ".png" if photo_bytes[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg"
+    filename = f"receipt{ext}"
+    files = {"file": (filename, photo_bytes, _image_mime(photo_bytes, filename))}
+    form = {"now": now_iso}
+    try:
+        async with httpx.AsyncClient(timeout=tmo) as client:
+            resp = await client.post(f"{url}/parse-receipt", files=files, data=form,
+                                     headers=_auth_headers(token))
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+        if isinstance(payload, dict) and payload.get("ok") and isinstance(payload.get("data"), dict):
+            draft = dict(payload["data"])
+            draft["source"] = "receipt"
+            if payload.get("model"):
+                draft["model"] = payload.get("model")
+            return draft
+    except Exception:
+        pass
+    return None
+
+
 def _finalize(draft: dict[str, Any], user_products: list[dict[str, Any]] | None,
               base_products: list[dict[str, Any]] | None) -> dict[str, Any]:
     """Применяет иерархию «Мои продукты -> База -> ИИ» к food-черновику.
@@ -92,4 +176,7 @@ def _merge(local: dict[str, Any], ai: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-__all__ = ["parse_phrase", "_merge", "_finalize", "user_products_to_catalog"]
+__all__ = [
+    "parse_phrase", "transcribe_voice", "parse_receipt_photo",
+    "_merge", "_finalize", "user_products_to_catalog",
+]
