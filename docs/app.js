@@ -10,12 +10,28 @@
 
   var state = null, ui = null, pending = null, modalState = null;
 
+  /* Публичный бесплатный ИИ-бэкенд (Render) и общий токен доступа к нему.
+   * Новые пользователи получают рабочий ИИ-разбор сразу, без ручной настройки;
+   * в «Настройках» адрес и токен можно заменить на свой сервер. */
+  var AI_BACKEND_URL = 'https://smartlife-api-pe8x.onrender.com';
+  var AI_API_TOKEN = '8b394449bb9549c094fd847634d8a7c9';
+
+  /* Старые настройки по умолчанию (localhost:8000, пустой токен, ИИ выключен) считаем
+   * «ещё не настроено» и переводим на публичный бэкенд — и при загрузке, и при импорте. */
+  function upgradeSettings(s) {
+    if (!s || typeof s !== 'object') return s;
+    if (s.backendUrl === 'http://localhost:8000' && !s.apiToken && !s.aiEnabled) {
+      s.backendUrl = AI_BACKEND_URL; s.apiToken = AI_API_TOKEN; s.aiEnabled = true;
+    }
+    return s;
+  }
+
   /* ================= Состояние ================= */
   function freshState() {
     return {
       version: 1, profile: Object.assign({}, C.DEFAULT_PROFILE),
       tasks: [], shopping: [], meals: [], expenses: [], weights: [], priceHistory: [], myProducts: [],
-      settings: { backendUrl: 'http://localhost:8000', aiEnabled: false, apiToken: '', lastExportAt: '' },
+      settings: { backendUrl: AI_BACKEND_URL, aiEnabled: true, apiToken: AI_API_TOKEN, lastExportAt: '' },
       sync: { url: '', token: '', userId: 0, rev: 0, profileRev: 0, fp: {}, profileHash: '', lastSyncAt: '' }
     };
   }
@@ -27,7 +43,7 @@
       var s = JSON.parse(raw);
       if (!s || typeof s !== 'object') return base;
       base.profile = Object.assign(base.profile, s.profile || {});
-      base.settings = Object.assign(base.settings, s.settings || {});
+      base.settings = upgradeSettings(Object.assign(base.settings, s.settings || {}));
       if (s.sync && typeof s.sync === 'object') base.sync = Object.assign(base.sync, s.sync);
       ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory', 'myProducts'].forEach(function (k) {
         if (Array.isArray(s[k])) base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; });
@@ -851,7 +867,7 @@
     // экспорт можно безопасно пересылать и хранить в облаке.
     // Rev/отпечатки сбрасываем: после импорта на новом устройстве будет полный снимок с сервера.
     var copy = JSON.parse(JSON.stringify(state));
-    if (copy && copy.settings) { copy.settings.apiToken = ''; copy.settings.backendUrl = 'http://localhost:8000'; }
+    if (copy && copy.settings) { copy.settings.apiToken = AI_API_TOKEN; copy.settings.backendUrl = AI_BACKEND_URL; }
     if (copy && copy.sync) {
       copy.sync.url = ''; copy.sync.userId = 0;
       copy.sync.token = ''; copy.sync.rev = 0; copy.sync.profileRev = 0;
@@ -890,7 +906,7 @@
     if (!s.profile && !s.settings && !Array.isArray(s.tasks)) throw new Error('bad');
     var base = freshState();
     base.profile = Object.assign(base.profile, s.profile || {});
-    base.settings = Object.assign(base.settings, s.settings || {});
+    base.settings = upgradeSettings(Object.assign(base.settings, s.settings || {}));
     if (s.sync && typeof s.sync === 'object') base.sync = Object.assign(base.sync, s.sync);
     // Привязку этого устройства импорт не меняет: адрес и токен синхронизации остаются
     // текущими, а курсор сбрасывается — данные из файла сверятся с сервером заново.
