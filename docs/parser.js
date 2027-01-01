@@ -96,7 +96,9 @@
   var DAY_WORDS = { 'сегодня': 0, 'завтра': 1, 'послезавтра': 2 };
   var DAY_PARTS = { 'утром': 9, 'днем': 13, 'вечером': 19, 'ночью': 23 };
   var WEEKDAY_NAMES = [['воскресень', 0], ['понедельник', 1], ['вторник', 2], ['сред', 3], ['четверг', 4], ['пятниц', 5], ['суббот', 6]];
-  var WEEKDAY_RE = /(?<![а-яa-z])(воскресень[ея]|понедельник|вторник|сред(?:а|у|ы|ой)|четверг|пятниц(?:а|у|ы)?|суббот(?:а|у|ы)?)(?![а-яa-z])/;
+  /* Без lookbehind-конструкций: старые Safari (iOS < 16.4) падают с SyntaxError на всём файле.
+   * Границу слова слева берём группой (^|[^а-яa-z]). */
+  var WEEKDAY_RE = /(^|[^а-яa-z])(воскресень[ея]|понедельник|вторник|сред(?:а|у|ы|ой)|четверг|пятниц(?:а|у|ы)?|суббот(?:а|у|ы)?)(?![а-яa-z])/;
   function weekdayDow(word) {
     for (var i = 0; i < WEEKDAY_NAMES.length; i++) if (String(word).indexOf(WEEKDAY_NAMES[i][0]) === 0) return WEEKDAY_NAMES[i][1];
     return null;
@@ -132,13 +134,13 @@
         if (h >= 0 && h <= 23 && min >= 0 && min <= 59) { time = { h: h, min: min }; hasClock = true; }
       }
       var off = null;
-      var w = s.match(/(?<![а-яa-z])(сегодня|завтра|послезавтра)(?![а-яa-z])/);
+      var w = s.match(/(?:^|[^а-яa-z])(сегодня|завтра|послезавтра)(?![а-яa-z])/);
       if (w) { off = DAY_WORDS[w[1]]; explicitDay = true; }
       var targetDow = null;
       var wd = s.match(WEEKDAY_RE);
-      if (wd) { targetDow = weekdayDow(wd[1]); if (targetDow !== null) explicitDay = true; }
+      if (wd) { targetDow = weekdayDow(wd[2]); if (targetDow !== null) explicitDay = true; }
       if (!time && !explicitDay) {
-        var dp = s.match(/(?<![а-яa-z])(утром|днем|вечером|ночью)(?![а-яa-z])/);
+        var dp = s.match(/(?:^|[^а-яa-z])(утром|днем|вечером|ночью)(?![а-яa-z])/);
         if (dp) { time = { h: DAY_PARTS[dp[1]], min: 0 }; hasClock = true; }
       }
       if (time || off !== null || targetDow !== null) {
@@ -167,17 +169,17 @@
       .replace(/^\s*(?:пожалуйста\s+)?напомн(?:и|ите|ишь|ить)?(?:\s+мне)?\s*/i, ' ')
       .replace(/через\s+(?:полчаса|пол\s*часа|неделю)(?![а-яa-z])/gi, ' ')
       .replace(/через\s+(?:\d+(?:[.,]\d+)?|полтора|один|два|три)\s*(?:минут[аыу]?|мин|час[аов]*|ч|день|дня|дней|недел[юиь]?)(?![а-яa-z])/gi, ' ')
-      .replace(/(?<![а-яa-z])(?:сегодня|завтра|послезавтра)(?![а-яa-z])/gi, ' ')
+      .replace(/(^|\s)(?:сегодня|завтра|послезавтра)(?![а-яa-z])/gi, '$1 ')
       .replace(/(?:^|\s)(?:в|во)\s+(?:понедельник|вторник|сред(?:а|у|ы|ой)|четверг|пятниц(?:а|у|ы)?|суббот(?:а|у|ы)?|воскресень[ея])(?![а-яa-z])/gi, ' ')
-      .replace(/(?<![а-яa-z])(?:понедельник|вторник|сред(?:а|у|ы|ой)|четверг|пятниц(?:а|у|ы)?|суббот(?:а|у|ы)?|воскресень[ея])(?![а-яa-z])/gi, ' ')
+      .replace(/(^|\s)(?:понедельник|вторник|сред(?:а|у|ы|ой)|четверг|пятниц(?:а|у|ы)?|суббот(?:а|у|ы)?|воскресень[ея])(?![а-яa-z])/gi, '$1 ')
       .replace(/(?:^|\s)в\s+\d{1,2}(?::\d{2})?\s*(?:утра|вечера|дня|ночи)?(?=[\s,.!?]|$)/gi, ' ')
-      .replace(/(?<![а-яa-z\d])\d{1,2}:\d{2}(?![а-яa-z\d])/g, ' ')
-      .replace(/(?<![а-яa-z])(?:утром|днем|вечером|ночью)(?![а-яa-z])/gi, ' ')
+      .replace(/(^|[^а-яa-z\d])\d{1,2}:\d{2}(?![а-яa-z\d])/g, '$1 ')
+      .replace(/(^|\s)(?:утром|днем|вечером|ночью)(?![а-яa-z])/gi, '$1 ')
       .replace(/\s+/g, ' ').trim();
   }
   function cleanTaskTitle(text) {
     var s = ' ' + norm(text) + ' ';
-    s = s.replace(/(?<![а-яa-z])(пожалуйста|мне|надо|нужно|срочно|добавь|добавить|запиши|внеси)(?![а-яa-z])/g, ' ');
+    s = s.replace(/(^|\s)(?:пожалуйста|мне|надо|нужно|срочно|добавь|добавить|запиши|внеси)(?![а-яa-z])/g, '$1 ');
     s = cleanPunct(s);
     return capitalize(s);
   }
@@ -200,7 +202,7 @@
       });
   }
   /* «молоко за 2,5 и хлеб за 1,2»: сумма в каждой части -> общий итог. Иначе null. */
-  var PART_AMOUNT = /(?:(?<![а-яa-z])за\s+\d+(?:[.,]\d{1,2})?(?:\s*(?:руб[а-я]*|р\.?|byn))?|\d+(?:[.,]\d{1,2})?\s*(?:руб[а-я]*|р\.?|byn))(?:\s*\d{1,2}\s*коп[а-я]*)?\s*[.!]?\s*$/;
+  var PART_AMOUNT = /(?:(?:^|[^а-яa-z])за\s+\d+(?:[.,]\d{1,2})?(?:\s*(?:руб[а-я]*|р\.?|byn))?|\d+(?:[.,]\d{1,2})?\s*(?:руб[а-я]*|р\.?|byn))(?:\s*\d{1,2}\s*коп[а-я]*)?\s*[.!]?\s*$/;
   function sumParts(text) {
     var found = [];
     norm(normalizeNumbers(text)).replace(/₽/g, ' руб ').split(/\s+и\s+|\s*;\s*|,(?!\d)\s*/).forEach(function (part) {
@@ -214,6 +216,9 @@
    * «2 руб 50 коп» -> 2.5; «Купил молоко 2 л за 5 рублей» -> 5 (а не 2). */
   function extractMoney(text) {
     var s = norm(normalizeNumbers(text)).replace(/₽/g, ' руб ').replace(/\s+/g, ' ');
+    // «-5 рублей» / «−5 руб» — не доход и не расход: минус, приклеенный к числу, отбрасываем.
+    // Дефис-разделитель с пробелом («молоко - 5 рублей») под это правило не попадает.
+    if (/(^|[\s(])[-−–]\d/.test(s)) return null;
     var m = s.match(/(\d+)\s*(?:руб[а-я]*|р\.?|бр)\s*(\d{1,2})\s*(?:коп[а-я]*|к\.?)(?![а-я])/);
     if (m) return { kop: CORE.toKop(m[1] + '.' + ((m[2] + '00').slice(0, 2))), raw: m[0] };
     var patterns = [
@@ -245,17 +250,17 @@
   }
   function cleanTitle(text) {
     var s = ' ' + norm(text) + ' ';
-    var W = '(?<![а-яa-z])', E = '(?![а-яa-z])';
-    s = s.replace(new RegExp(W + '(пожалуйста|мне|надо|нужно|сегодня|завтра|вчера|позавчера|срочно)' + E, 'g'), ' ');
-    s = s.replace(new RegExp(W + '(купил[аи]?|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|покупка|расход|потрачено|добавь|добавить|запиши|внеси|в список покупок|в покупки|в список|купить|куплю|напомни|напомнить|съел[аи]?|съели|поел[аи]?|перекусил[аи]?|выпил[аи]?)' + E, 'g'), ' ');
-    s = s.replace(new RegExp(W + '(за|на|в|во|из|у|по|руб[а-я]*|р|byn|коп[а-я]*|бел[а-я]*|шт[а-я]*)' + E, 'g'), ' ');
+    var W = '(^|[^а-яa-z])', E = '(?![а-яa-z])';
+    s = s.replace(new RegExp(W + '(?:пожалуйста|мне|надо|нужно|сегодня|завтра|вчера|позавчера|срочно)' + E, 'g'), '$1 ');
+    s = s.replace(new RegExp(W + '(?:купил[аи]?|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|покупка|расход|потрачено|добавь|добавить|запиши|внеси|в список покупок|в покупки|в список|купить|куплю|напомни|напомнить|съел[аи]?|съели|поел[аи]?|перекусил[аи]?|выпил[аи]?)' + E, 'g'), '$1 ');
+    s = s.replace(new RegExp(W + '(?:за|на|в|во|из|у|по|руб[а-я]*|р|byn|коп[а-я]*|бел[а-я]*|шт[а-я]*)' + E, 'g'), '$1 ');
     s = cleanPunct(s, true);
     return capitalize(s);
   }
   /* Дата расхода: «вчера»/«позавчера»/«сегодня» -> YYYY-MM-DD, иначе null. */
   function extractDate(text, now) {
     var s = norm(text);
-    var m = s.match(/(?<![а-яa-z])(сегодня|вчера|позавчера)(?![а-яa-z])/);
+    var m = s.match(/(?:^|[^а-яa-z])(сегодня|вчера|позавчера)(?![а-яa-z])/);
     if (!m) return null;
     var off = m[1] === 'вчера' ? -1 : m[1] === 'позавчера' ? -2 : 0;
     var d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + off);
@@ -310,7 +315,10 @@
         cleaned = s.replace(m[0], ' ');
       }
     }
-    if (grams === null || !(grams > 0)) grams = (product && product.piece) || 100;
+    // Количество не указано вовсе — берём порцию по умолчанию. Явный ноль
+    // («съел 0 г гречки») — это ноль, а не 100 г: такой приём пищи не записываем.
+    if (grams === null) grams = (product && product.piece) || 100;
+    if (!(grams > 0)) grams = 0;
     return { grams: Math.round(grams), cleaned: cleaned.replace(/\s+/g, ' ').trim() };
   }
   function makeFoodItem(p, grams) {
@@ -366,6 +374,7 @@
       return [];
     }
     var q = extractQuantity(seg, p);
+    if (!(q.grams > 0)) return []; // явный ноль — не добавляем позицию
     return [makeFoodItem(p, q.grams)];
   }
   function parseFood(text, now, products) {
@@ -409,9 +418,9 @@
     var s = norm(text), store = CORE.findStore(text);
     var rest = ' ' + s + ' ';
     rest = rest.replace(/^\s*(?:пожалуйста\s+)?(?:добавь|добавить|запиши|внеси|закажи|заказать|надо|нужно)?\s*(?:в\s+список\s+покупок|в\s+покупки|в\s+список|список\s+покупок)?\s*/i, ' ');
-    rest = rest.replace(/(?<![а-яa-z])(купить|куплю|купим|надо купить|нужно купить|в список покупок|в покупки|в список)(?![а-яa-z])/gi, ' ');
+    rest = rest.replace(/(^|[^а-яa-z])(?:купить|куплю|купим|надо купить|нужно купить|в список покупок|в покупки|в список)(?![а-яa-z])/gi, '$1 ');
     rest = stripStoreCores(rest, store);
-    var money = /(руб|byn|коп|₽|(?:^|\s)р\.)/.test(s) || /(?<![а-яa-z])за\s+\d/.test(s) ? extractMoney(s) : null;
+    var money = /(руб|byn|коп|₽|(?:^|\s)р\.)/.test(s) || /(?:^|[^а-яa-z])за\s+\d/.test(s) ? extractMoney(s) : null;
     if (money) rest = rest.replace(money.raw, ' ');
     rest = rest.replace(/\s+/g, ' ').trim();
     if (!rest) return null;
@@ -426,7 +435,7 @@
         unit = /^л/.test(u) ? 'л' : /^мл/.test(u) ? 'мл' : /^кг/.test(u) ? 'кг' : /^г/.test(u) ? 'г' : /^уп|^упак/.test(u) ? 'упак' : /^пач/.test(u) ? 'пач' : /^пакет/.test(u) ? 'пакет' : /^бут/.test(u) ? 'бут' : /^банк/.test(u) ? 'банк' : 'шт';
         title = part.replace(m[0], ' ');
       }
-      title = capitalize(title.replace(/(?<![а-яa-z])(пожалуйста|мне|надо|нужно)(?![а-яa-z])/g, ' ').replace(/(\d),(\d)/g, '$1\u0001$2').replace(/[.,:;!?]+/g, ' ').replace(/\u0001/g, ',').replace(/\s+/g, ' ').trim());
+      title = capitalize(title.replace(/(^|[^а-яa-z])(?:пожалуйста|мне|надо|нужно)(?![а-яa-z])/g, '$1 ').replace(/(\d),(\d)/g, '$1\u0001$2').replace(/[.,:;!?]+/g, ' ').replace(/\u0001/g, ',').replace(/\s+/g, ' ').trim());
       if (title) items.push({ title: title, qty: qty, unit: unit, price_byn: (items.length === 0 && money && rest.indexOf(' и ') === -1) ? money.kop / 100 : null });
     });
     if (!items.length) return null;
@@ -434,9 +443,9 @@
   }
 
   /* ---------- Расход ---------- */
-  var EXPENSE_VERB = /(?<![а-яa-z])(купил[аи]?|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|покупка|расход|потрачено|цена|стоило|вышло|обошлось)(?![а-яa-z])/;
+  var EXPENSE_VERB = /(?:^|[^а-яa-z])(?:купил[аи]?|потратил[аи]?|заплатил[аи]?|оплатил[аи]?|истратил[аи]?|покупка|расход|потрачено|цена|стоило|вышло|обошлось)(?![а-яa-z])/;
   /* Существительные-поводы для траты без глагола: «Такси 15 рублей» -> расход «Транспорт». */
-  var EXPENSE_NOUN = /(?<![а-яa-z])(такси|метро|автобус|маршрутк[а-я]*|бензин|заправк[а-я]*|парковк[а-я]*|кафе|ресторан|доставк[а-я]*|аптек[а-я]*|лекарств[а-я]*|кино|театр|концерт)(?![а-яa-z])/;
+  var EXPENSE_NOUN = /(?:^|[^а-яa-z])(?:такси|метро|автобус|маршрутк[а-я]*|бензин|заправк[а-я]*|парковк[а-я]*|кафе|ресторан|доставк[а-я]*|аптек[а-я]*|лекарств[а-я]*|кино|театр|концерт)(?![а-яa-z])/;
   var HAS_MONEY_WORD = /(руб|byn|коп|₽|(?:^|\s)р\.)/;
   function parseExpense(text, now) {
     var money = extractMoney(text);
@@ -448,7 +457,7 @@
     if (parts) parts.raws.slice(1).forEach(function (raw) { t = t.replace(raw, ' '); });
     if (store) t = stripStoreCores(t, store);
     var title = cleanTitle(t);
-    if (!title) title = store && store !== 'Другой' ? 'Покупка' : 'Расход';
+    if (!title || /^[\d\s.,−–-]+$/.test(title)) title = store && store !== 'Другой' ? 'Покупка' : 'Расход';
     var cat = CORE.detectCategory(norm(text) + ' ' + title, store);
     return {
       type: 'expense', title: title, amount_byn: money ? money.kop / 100 : null, store: store || 'Другой', category: cat,
@@ -466,7 +475,7 @@
     var s = norm(raw), store = CORE.findStore(raw);
 
     // 1. Напоминание
-    var isRemind = /(?<![а-яa-z])напомн(?:и|ите|ишь|ить)?(?![а-яa-z])/.test(s);
+    var isRemind = /(?:^|[^а-яa-z])напомн(?:и|ите|ишь|ить)?(?![а-яa-z])/.test(s);
     var rem = extractReminder(raw, now);
     if (isRemind || (rem.when && rem.explicitDay && rem.hasClock)) {
       var when = rem.when || null;
@@ -476,7 +485,7 @@
     }
 
     // 2. Покупки (инфинитив «купить», «в покупки»)
-    var shopTrigger = /(^|\s)(купить|куплю|купим)(\s|$)/.test(s) || /(в покупки|в список покупок|список покупок)/.test(s) || (/(?<![а-яa-z])(добавь|добавить|запиши|внеси)(?![а-яa-z])/.test(s) && /(?<![а-яa-z])(покупк|список)/.test(s));
+    var shopTrigger = /(^|\s)(купить|куплю|купим)(\s|$)/.test(s) || /(в покупки|в список покупок|список покупок)/.test(s) || (/(?:^|[^а-яa-z])(?:добавь|добавить|запиши|внеси)(?![а-яa-z])/.test(s) && /(?:^|[^а-яa-z])(?:покупк|список)/.test(s));
     if (shopTrigger) {
       var sh = parseShopping(raw, now, products, opts);
       if (sh) return sh;
@@ -485,7 +494,7 @@
     // 3. Расход по явному глаголу («купил», «потратил», «заплатил»…) или по сумме с поводом
     var money = extractMoney(raw);
     var expVerb = EXPENSE_VERB.test(s);
-    var expenseByContext = money && ((store && /(?<![а-яa-z])за(?![а-яa-z])/.test(s)) || /(?<![а-яa-z])за\s+\d/.test(s) || EXPENSE_NOUN.test(s));
+    var expenseByContext = money && ((store && /(?:^|[^а-яa-z])за(?![а-яa-z])/.test(s)) || /(?:^|[^а-яa-z])за\s+\d/.test(s) || EXPENSE_NOUN.test(s));
     if (expVerb || expenseByContext) {
       var ex = parseExpense(raw, now);
       if (ex) return ex;
@@ -496,7 +505,7 @@
     if (FOOD_TRIG.test(s)) {
       var f = parseFood(raw, now, products);
       if (f) return f;
-      if (money && (store || /(?<![а-яa-z])за\s+\d/.test(s))) { var ex2 = parseExpense(raw, now); if (ex2) return ex2; }
+      if (money && (store || /(?:^|[^а-яa-z])за\s+\d/.test(s))) { var ex2 = parseExpense(raw, now); if (ex2) return ex2; }
       return null;
     }
 

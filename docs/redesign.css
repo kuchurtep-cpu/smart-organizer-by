@@ -1,0 +1,70 @@
+/* Bento-слой поверх style.css: компактный мобильный интерфейс, кольца показателей,
+ * нижняя навигация и FAB умного ввода. Подключается после style.css. */
+:root{--bg:#eef0f7;--card:#fff;--card-2:#f5f6fb;--text:#15172b;--muted:#5b5f7a;--line:#dfe1ee;
+ --brand:#3b47c9;--brand-ink:#2e39a8;--brand-soft:#e7e9fc;--kcal:#e8562a;--money:#0b8f6a;--radius:22px;
+ --shadow:none;--nav-h:64px;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1020;--card:#191c31;--card-2:#222640;--text:#f2f3fb;--muted:#a7abc8;
+ --line:#2d3153;--brand:#8f9aff;--brand-ink:#b6bdff;--brand-soft:#252a55;--kcal:#ff8a62;--money:#3fd3a6;color-scheme:dark}}
+body{padding-bottom:calc(var(--nav-h) + 96px + env(safe-area-inset-bottom))}
+input,select,textarea{font-size:16px}          /* iOS не зумит поле при фокусе */
+button,.tab,.chip{min-height:44px;touch-action:manipulation}
+.card,.dash-card{border:0;border-radius:var(--radius);box-shadow:none}
+.hint-details{display:none}
+#main{display:flex;flex-direction:column}
+#dashboard{order:-2;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#today-tasks{order:-1;margin-top:10px}
+body:not([data-view="today"]) :is(#dashboard,#today-tasks){display:none}
+#day-summary,#summary-date{display:none}
+#dashboard>*{grid-column:1/-1}
+#dashboard>.ring{grid-column:auto;min-width:0;display:flex;flex-direction:column;align-items:center;text-align:center;padding:14px 10px}
+.ring::before{content:"";order:-1;width:112px;aspect-ratio:1;border-radius:50%;margin-bottom:8px;
+ background:conic-gradient(var(--c) calc(var(--p)*1%),var(--card-2) 0);
+ -webkit-mask:radial-gradient(farthest-side,#0000 72%,#000 74%);mask:radial-gradient(farthest-side,#0000 72%,#000 74%)}
+.ring--kcal{--c:var(--kcal)} .ring--money{--c:var(--money)}
+.ring--empty{--c:var(--line)} .ring--empty::before{opacity:.8}
+.ring--over{--c:var(--kcal)}                     /* перерасход бюджета — коралловое кольцо */
+.ring .dash-title{order:-2;align-self:stretch;text-transform:none;letter-spacing:0;font-size:12.5px}
+.ring>.bar{display:none} .ring .dash-big{font-size:clamp(17px,4.6vw,21px);line-height:1.15;overflow-wrap:anywhere}
+.ring .dash-big small{display:block}
+.ring .dash-sub{font-size:12px;margin-top:4px;line-height:1.3;overflow-wrap:anywhere}
+.ring .link-btn{font-size:12px}
+.ring .macro-row{display:flex;justify-content:space-between;width:100%;font-size:12.5px}
+.ring .macro-row .bar{display:none}
+
+/* нижняя навигация */
+.tabs{position:fixed;z-index:50;left:0;right:0;top:auto;bottom:0;max-width:560px;margin:0 auto;gap:0;
+ padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:var(--card);border:0;border-top:1px solid var(--line);
+ border-radius:20px 20px 0 0;box-shadow:none;order:-3}
+.tab{position:relative;flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;padding:4px 0;font-size:11px;border-radius:14px}
+.tab.is-active{background:var(--brand-soft);color:var(--brand-ink);box-shadow:none}
+.tab-icon{display:block;font-size:20px} .tab-long{display:none} .tab-short{display:inline}
+.tab-badge{position:absolute;top:2px;right:8px;background:var(--brand);color:var(--card)}
+.tab:not(.is-active) .tab-badge{background:var(--brand);color:var(--card)}
+
+/* FAB и шторка умного ввода */
+.fab{position:fixed;z-index:55;right:16px;bottom:calc(var(--nav-h) + 16px + env(safe-area-inset-bottom));width:60px;height:60px;
+ border:0;border-radius:20px;background:var(--brand);color:var(--card);font-size:30px}
+.scrim{position:fixed;inset:0;z-index:60;border:0;background:#0008}
+.hero{position:fixed;z-index:70;left:0;right:0;bottom:var(--kb,0px);max-width:560px;max-height:80dvh;overflow:auto;margin:0 auto;
+ padding:20px 16px calc(16px + env(safe-area-inset-bottom));border-radius:26px 26px 0 0;background:var(--card);
+ visibility:hidden;transform:translateY(100%);transition:transform .22s,visibility 0s .22s}
+@media (prefers-color-scheme:dark){.hero{background:var(--card)}}
+.sheet-open .hero{visibility:visible;transform:none;transition:transform .22s}
+.hero .smart-form{display:grid;grid-template-columns:1fr auto;gap:8px;background:none;box-shadow:none;padding:0}
+.hero #smart-input{grid-column:1/-1;min-height:52px;background:var(--card-2);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:0 14px}
+.hero .hint-line{color:var(--muted)}
+.hero .chips{display:flex;flex-wrap:nowrap;overflow-x:auto}
+.hero .chip{flex:none;background:var(--card-2);color:var(--text);border-color:var(--line)}
+@media (prefers-reduced-motion:reduce){.hero{transition:none!important}}
+
+/* Черновик внутри шторки в тёмной теме: style.css задаёт .preview белым фоном —
+ * перекрашиваем под палитру, иначе светлый текст на белом не читается. */
+@media (prefers-color-scheme:dark){
+  .preview{background:var(--card);color:var(--text);border:1px solid var(--line);box-shadow:none}
+  .preview .btn{background:var(--card-2);border-color:var(--line);color:var(--text)}
+  .preview .muted,.preview .note,.preview .form-grid label,.preview .preview-rows span:last-child,.preview-item small{color:var(--muted)}
+  .preview .form-grid input,.preview .form-grid select{background:var(--card-2);color:var(--text);border-color:var(--line)}
+  .preview .preview-item{background:var(--card-2)}
+  .preview .preview-rows div{border-bottom-color:var(--line)}
+  .preview-head b{color:var(--brand-ink)}
+}

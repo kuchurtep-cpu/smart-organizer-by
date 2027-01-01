@@ -31,6 +31,7 @@ class Config:
     app_url: str = ""              # публичная ссылка на PWA (GitHub Pages) для /app, /start, /help
     sync_port: int = 8085          # порт Sync API (синхронизация бот <-> PWA) внутри процесса бота
     sync_cors: str = "*"           # разрешённые Origin через запятую (для прода — origin GitHub Pages)
+    sync_public_url: str = ""      # публичный URL Sync API для подсказки в /link (пусто -> localhost:sync_port)
     tz: ZoneInfo = field(default_factory=lambda: ZoneInfo("Europe/Minsk"))
 
 
@@ -94,4 +95,5 @@ def get_config() -> Config:
         app_url=os.getenv("APP_URL", "").strip().rstrip("/"),
         sync_port=_int_env("SYNC_PORT", 8085),
         sync_cors=os.getenv("SYNC_CORS_ORIGINS", "").strip() or "*",
+        sync_public_url=os.getenv("SYNC_PUBLIC_URL", "").strip().rstrip("/"),
     )

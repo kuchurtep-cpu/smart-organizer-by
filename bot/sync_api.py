@@ -88,33 +88,58 @@ def make_pair_code() -> str:
 
 
 class _RateLimiter:
-    """Скользящее окно на IP: не больше N запросов в минуту (только для /auth/*)."""
+    """Скользящее окно: не больше N событий за window секунд (для /auth/* и неудачных попыток)."""
 
-    def __init__(self, limit: int = AUTH_RATE_LIMIT_PER_MINUTE):
+    def __init__(self, limit: int = AUTH_RATE_LIMIT_PER_MINUTE, window: int = 60):
         self.limit = limit
+        self.window = window
         self.hits: dict[str, list[float]] = {}
 
+    def _prune(self) -> None:
+        if len(self.hits) > 4096:  # не растём бесконечно: вычищаем IP без свежих запросов
+            cutoff = time.monotonic() - self.window
+            self.hits = {k: v for k, v in self.hits.items() if v and v[-1] > cutoff}
+
     def allow(self, key: str) -> bool:
+        """Записывает событие и сообщает, не превышен ли лимит."""
         now = time.monotonic()
-        cutoff = now - 60
+        cutoff = now - self.window
         arr = [t for t in self.hits.get(key, []) if t > cutoff]
         arr.append(now)
         self.hits[key] = arr
-        if len(self.hits) > 4096:  # не растём бесконечно: вычищаем IP без свежих запросов
-            self.hits = {k: v for k, v in self.hits.items() if v and v[-1] > cutoff}
-            if len(self.hits) > 4096:  # все активны — отбрасываем самые старые ключи
+        if len(self.hits) > 4096:
+            self._prune()
+            if len(self.hits) > 4096:
                 for old_key in list(self.hits)[:len(self.hits) - 4096]:
                     if old_key != key:
                         self.hits.pop(old_key, None)
         return len(arr) <= self.limit
 
+    def blocked(self, key: str) -> bool:
+        """Проверяет лимит без записи нового события."""
+        now = time.monotonic()
+        cutoff = now - self.window
+        arr = [t for t in self.hits.get(key, []) if t > cutoff]
+        if arr:
+            self.hits[key] = arr
+        else:
+            self.hits.pop(key, None)
+        return len(arr) >= self.limit
+
+
+PAIR_FAIL_LIMIT_PER_IP = 10
+PAIR_FAIL_LIMIT_GLOBAL = 60
+
 
 def create_app(storage, cfg, sync_service: SyncService) -> web.Application:
-    app = web.Application(client_max_size=1024 * 1024)  # 1 МБ на запрос
+    app = web.Application(client_max_size=5 * 1024 * 1024)  # 5 МБ на запрос (большие снимки /sync)
     app["storage"] = storage
     app["cfg"] = cfg
     app["sync"] = sync_service
     app["limiter"] = _RateLimiter()
+    # Неудачные попытки /auth/pair: отдельно по IP и общий на процесс (защита от перебора кодов).
+    app["pair_fail_ip"] = _RateLimiter(limit=PAIR_FAIL_LIMIT_PER_IP)
+    app["pair_fail_global"] = _RateLimiter(limit=PAIR_FAIL_LIMIT_GLOBAL)
 
     cors_origins = {o.strip() for o in getattr(cfg, "sync_cors", "*").split(",") if o.strip()}
 
@@ -143,6 +168,8 @@ def create_app(storage, cfg, sync_service: SyncService) -> web.Application:
             return await handler(request)
         except SyncError as e:
             return web.json_response({"ok": False, "error": e.message}, status=e.status)
+        except web.HTTPException:
+            raise  # штатные ответы aiohttp (413, 404, ...) не превращаем в 500
         except Exception:
             log.exception("Внутренняя ошибка Sync API")
             return web.json_response({"ok": False, "error": "внутренняя ошибка сервера"}, status=500)
@@ -188,20 +215,28 @@ def create_app(storage, cfg, sync_service: SyncService) -> web.Application:
         return web.json_response({"ok": True, "token": token, "user_id": user_id})
 
     async def auth_pair(request: web.Request) -> web.Response:
+        ip = request.remote or "ip"
         limiter: _RateLimiter = request.app["limiter"]
-        if not limiter.allow(request.remote or "ip"):
+        if not limiter.allow(ip):
             raise SyncError("слишком много попыток входа, подождите минуту", 429)
+        fail_ip: _RateLimiter = request.app["pair_fail_ip"]
+        fail_global: _RateLimiter = request.app["pair_fail_global"]
+        if fail_ip.blocked(ip) or fail_global.blocked("all"):
+            raise SyncError("слишком много неудачных попыток, подождите минуту", 429)
         try:
             body = await request.json()
         except (json.JSONDecodeError, ValueError):
             raise SyncError("некорректный JSON", 400)
         code = " ".join(str(body.get("code") or "").upper().split())
         if len(code) != 6:
+            fail_ip.allow(ip); fail_global.allow("all")
             raise SyncError("нужен 6-значный код из команды /link в боте", 400)
         user_id = await storage.claim_pair_code(code, _now_local())
         if user_id is None:
+            fail_ip.allow(ip); fail_global.allow("all")
             raise SyncError("код недействителен, истёк или уже использован", 400)
         if not await storage.is_allowed(user_id, cfg.allowed_user_ids):
+            fail_ip.allow(ip); fail_global.allow("all")
             raise SyncError("доступ для пользователя закрыт", 403)
         now = _now_local()
         token = secrets.token_urlsafe(32)

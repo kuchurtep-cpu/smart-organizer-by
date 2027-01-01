@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="Умный день — бесплатный органайзер: дела и напоминания, список покупок, бюджет в BYN и дневник питания КБЖУ с витаминами. Работает офлайн, ИИ-помощник подключается по желанию.">
   <meta name="theme-color" content="#0f766e">
@@ -14,6 +15,7 @@
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./apple-touch-icon.png">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./redesign.css">
 </head>
 <body>
   <a class="skip-link" href="#main">К содержимому</a>
@@ -81,7 +83,7 @@
     <!-- СЕГОДНЯ -->
     <section id="tab-today" class="tab-panel is-active" role="tabpanel">
       <div class="card">
-        <div class="card-head"><h2>Сводка дня</h2><span class="muted" id="summary-date"></span></div>
+        <div class="card-head"><h2>Вес</h2><span class="muted" id="summary-date"></span></div>
         <div id="day-summary"></div>
         <div class="weight-box">
           <label for="weight-input">Записать вес сегодня, кг</label>
@@ -200,7 +202,7 @@
           <label>Активность<select id="pf-activity"></select></label>
           <label>Особый случай<select id="pf-special"><option value="none">Нет</option><option value="pregnant">Беременность</option><option value="lactating">Грудное вскармливание</option></select></label>
           <label>URL ИИ-бэкенда<input id="pf-backend" type="url" placeholder="https://smartlife-api-pe8x.onrender.com"></label>
-          <label>Токен API (если задан)<input id="pf-token" type="password" autocomplete="off" placeholder="необязательно"></label>
+          <label>Токен API для ИИ (нужен на публичном сервере)<input id="pf-token" type="password" autocomplete="off" placeholder="вставьте токен из Render → API_TOKEN"></label>
           <label class="check-label"><input id="pf-ai" type="checkbox"> Использовать ИИ-разбор фраз (бэкенд)</label>
         </form>
         <div id="profile-warnings" class="warnings" hidden></div>
@@ -274,5 +276,6 @@
   <script src="./parser.js"></script>
   <script src="./sync.js"></script>
   <script src="./app.js"></script>
+  <script src="./redesign.js"></script>
 </body>
 </html>

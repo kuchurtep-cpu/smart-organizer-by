@@ -325,7 +325,8 @@ class SyncService:
 
     # --- приём записей (push) ---
 
-    async def _apply_records(self, user_id: int, entity: str, records: list, now_local: str) -> int:
+    async def _apply_records(self, user_id: int, entity: str, records: list, now_local: str,
+                             base_rev: int | None = None) -> int:
         table = ENTITIES[entity]
         db = self.storage.db
         changed = 0
@@ -356,6 +357,11 @@ class SyncService:
                     f"SELECT * FROM {table} WHERE user_id=? AND uid=?", (user_id, uid)
                 ) as cur:
                     row = await cur.fetchone()
+            # Надгробие новее курсора клиента: запись удалена (возможно, с другого устройства),
+            # а клиент прислал устаревшую правку — не воскрешаем, он получит надгробие в дельте.
+            if (row is not None and row["deleted_at"] is not None
+                    and (base_rev or 0) < int(row["rev"] or 0)):
+                continue
             same_content = (row is not None
                             and self._stored_content(entity, row) == self._content_from_clean(entity, clean))
             # Для userProducts строка с тем же именем, но другим/пустым uid — это ещё не
@@ -675,7 +681,7 @@ class SyncService:
             for entity in ENTITIES:
                 recs = changes_in.get(entity)
                 if isinstance(recs, list) and recs:
-                    await self._apply_records(user_id, entity, recs, now_local)
+                    await self._apply_records(user_id, entity, recs, now_local, base_rev)
             await self._apply_tombstones(user_id, payload.get("tombstones"), now_local)
 
             # профиль: клиент всегда присылает текущий; сервер принимает, если содержимое отличается

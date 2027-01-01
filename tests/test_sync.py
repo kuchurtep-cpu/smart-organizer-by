@@ -267,6 +267,19 @@ class TestAuthLayer(SyncBase):
             self.assertIsNone(await self.storage.claim_pair_code(code, now_local()))
         run(go())
 
+    def test_pair_code_concurrent_claim_only_once(self):
+        # Два одновременных запроса по одному коду: токен получает ровно один.
+        async def go():
+            code = make_pair_code()
+            await self.storage.create_pair_code(self.USER, code, now_local(), ttl_min=10)
+            a, b = await asyncio.gather(
+                self.storage.claim_pair_code(code, now_local()),
+                self.storage.claim_pair_code(code, now_local()),
+            )
+            self.assertEqual(sorted([x for x in (a, b) if x is not None]), [self.USER])
+            self.assertEqual(sum(1 for x in (a, b) if x == self.USER), 1)
+        run(go())
+
     def test_session_lifecycle(self):
         async def go():
             token = "secret-token-xyz"
@@ -608,6 +621,106 @@ class TestSyncLimitsAndDeletes(SyncBase):
         self.assertTrue(res2["full"], "курсор из будущего (пересозданная БД сервера) -> полный снимок")
         self.assertEqual([t["id"] for t in res2["changes"].get("tasks", [])], ["t1"])
 
+    def test_stale_offline_edit_does_not_resurrect_deleted_record(self):
+        U = self.USER
+        res1 = self.sync(U, base_rev=None, changes={"tasks": [task_rec("t10", "Старое имя")]})
+        # Пока устройство A было офлайн, устройство B удалило дело (rev вырос).
+        res2 = self.sync(U, base_rev=res1["rev"],
+                         tombstones={"tasks": {"t10": "2026-12-30T12:00:00.000Z"}})
+        self.assertGreater(res2["rev"], res1["rev"])
+        # A выходит в сеть со своим устаревшим base_rev и изменённым содержимым записи.
+        # Сервер видел удаление позже, поэтому запись не воскрешается.
+        res3 = self.sync(U, base_rev=res1["rev"],
+                         changes={"tasks": [task_rec("t10", "Новое имя с офлайна")]})
+        self.assertEqual(res3["rev"], res2["rev"], "устаревшая правка не должна менять ревизию")
+        self.assertNotIn("tasks", res3["changes"])
+        snap = self.sync(U, base_rev=None)
+        self.assertNotIn("tasks", snap["changes"])
+
+        async def deleted_at():
+            async with self.storage.db.execute(
+                "SELECT deleted_at FROM tasks WHERE user_id=? AND uid='t10'", (U,)
+            ) as cur:
+                return (await cur.fetchone())["deleted_at"]
+
+        self.assertIsNotNone(run(deleted_at()), "надгробие должно сохраниться")
+
+    def test_fresh_edit_after_delete_with_current_base_rev_is_applied(self):
+        # А если клиент уже видел удаление (base_rev >= rev удаления) и осознанно
+        # присылает запись заново — это новое создание, его принимаем.
+        U = self.USER
+        res1 = self.sync(U, base_rev=None, changes={"tasks": [task_rec("t11")]})
+        res2 = self.sync(U, base_rev=res1["rev"],
+                         tombstones={"tasks": {"t11": "2026-12-30T12:00:00.000Z"}})
+        res3 = self.sync(U, base_rev=res2["rev"], changes={"tasks": [task_rec("t11", "Заново")]})
+        self.assertGreater(res3["rev"], res2["rev"])
+        snap = self.sync(U, base_rev=None)
+        self.assertEqual([t["title"] for t in snap["changes"].get("tasks", [])], ["Заново"])
+
+
+class TestSyncApiHttp(SyncBase):
+    """HTTP-слой Sync API (aiohttp): 413 не превращается в 500, перебор кодов ограничен."""
+
+    USER = 808
+
+    def _app(self, **limits):
+        from sync_api import create_app, _RateLimiter
+        from config import Config
+        cfg = Config(bot_token=BOT_TOKEN, allowed_user_ids=(self.USER,))
+        app = create_app(self.storage, cfg, self.svc)
+        for name, val in limits.items():
+            app[name] = _RateLimiter(limit=val) if isinstance(val, int) else val
+        return app
+
+    def test_large_body_returns_413_not_500(self):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        async def go():
+            app = self._app()
+            token = "http-test-token-large-body"
+            await self.storage.create_session(self.USER, token, "test", now_local())
+            async with TestClient(TestServer(app)) as client:
+                headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+                # Больше 5 МБ: aiohttp отвечает 413, errors_mw не должен подменять его на 500
+                r = await client.post("/sync", data=b"x" * (5 * 1024 * 1024 + 1024), headers=headers)
+                self.assertEqual(r.status, 413)
+                # Большой, но допустимый снимок (~4 МБ) обрабатывается штатно
+                body = b'{"base_rev": null, "pad": "' + b"x" * (4 * 1024 * 1024) + b'"}'
+                r2 = await client.post("/sync", data=body, headers=headers)
+                self.assertEqual(r2.status, 200)
+                self.assertTrue((await r2.json())["ok"])
+        run(go())
+
+    def test_pair_fail_limit_per_ip(self):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        async def go():
+            app = self._app(limiter=1000, pair_fail_ip=3, pair_fail_global=1000)
+            async with TestClient(TestServer(app)) as client:
+                codes = []
+                for _ in range(4):
+                    r = await client.post("/auth/pair", json={"code": "ZZZZZZ"})
+                    codes.append(r.status)
+                self.assertEqual(codes, [400, 400, 400, 429])
+                r = await client.post("/auth/pair", json={"code": "ZZZZZZ"})
+                self.assertEqual(r.status, 429)
+                self.assertIn("неудачных", (await r.json())["error"])
+        run(go())
+
+    def test_pair_fail_limit_global(self):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        async def go():
+            # По IP лимит большой, но общий на процесс — маленький: перебор всё равно упирается в 429
+            app = self._app(limiter=1000, pair_fail_ip=1000, pair_fail_global=2)
+            async with TestClient(TestServer(app)) as client:
+                codes = []
+                for _ in range(3):
+                    r = await client.post("/auth/pair", json={"code": "YYYYYY"})
+                    codes.append(r.status)
+                self.assertEqual(codes, [400, 400, 429])
+        run(go())
+
 
 class TestRateLimiter(unittest.TestCase):
     def test_allow_limits_and_prunes_stale_keys(self):
@@ -617,6 +730,12 @@ class TestRateLimiter(unittest.TestCase):
             self.assertTrue(lim.allow("1.1.1.1"))
         self.assertFalse(lim.allow("1.1.1.1"), "4-я попытка за минуту отклоняется")
         self.assertTrue(lim.allow("2.2.2.2"), "другой IP не блокируется")
+        # blocked() проверяет лимит, не записывая новое событие
+        self.assertFalse(lim.blocked("3.3.3.3"))
+        for _ in range(3):
+            lim.allow("3.3.3.3")
+        self.assertTrue(lim.blocked("3.3.3.3"))
+        self.assertTrue(lim.blocked("3.3.3.3"))
         # Истёкшие ключи не копятся бесконечно: при переполнении они вычищаются
         lim = _RateLimiter(limit=1)
         lim.hits["old-ip"] = [time.monotonic() - 120]

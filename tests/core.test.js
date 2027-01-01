@@ -74,7 +74,8 @@ test('статистика месяца', () => {
   const curMk = nowD.getFullYear() + '-' + String(nowD.getMonth() + 1).padStart(2, '0');
   const dim = 31; // декабрь 2026
   const daysLeft = curMk === '2026-12' ? dim - nowD.getDate() + 1 : (curMk < '2026-12' ? dim : 0);
-  const dayOfMonth = curMk === '2026-12' ? nowD.getDate() : (curMk < '2026-12' ? dim : 0);
+  // Для прошедшего месяца (curMk > '2026-12') core считает dayOfMonth = dim, для будущего — 0.
+  const dayOfMonth = curMk === '2026-12' ? nowD.getDate() : (curMk > '2026-12' ? dim : 0);
   assert.equal(s.daysLeft, daysLeft);
   assert.equal(s.avgPerDay, dayOfMonth > 0 ? Math.round(2000 / dayOfMonth) : 0);
   assert.equal(s.count, 2);
@@ -442,6 +443,48 @@ test('интернет и мобильная связь — категория �
   assert.equal(CORE.detectCategory('оплата интернета за декабрь'), 'Связь и интернет');
   assert.equal(CORE.detectCategory('пополнить мобильный аботу мтс'), 'Связь и интернет');
   assert.equal(CORE.detectCategory('квартплата и коммунальные'), 'Жильё и ЖКХ');
+});
+test('категории: совпадение только с начала слова (магазин/каждый/дождевик)', () => {
+  assert.equal(parse('Купил молоко в магазине за 5 рублей').category, 'Продукты');
+  assert.notEqual(CORE.detectCategory('каждый день кофе'), 'Транспорт');
+  assert.notEqual(CORE.detectCategory('купил дождевик за 20 рублей'), 'Транспорт');
+  assert.equal(CORE.detectCategory('заправка на газпромнефть'), 'Транспорт');
+});
+test('деньги: 1.250,50 и 1 250,50 — это 1250,50, а не 1,25', () => {
+  assert.equal(parse('Купил молоко за 1.250,50').amount_byn, 1250.5);
+  assert.equal(parse('Купил молоко за 1 250,50').amount_byn, 1250.5);
+  assert.equal(CORE.toKop('1.250.500'), 125050000);
+});
+test('отрицательная сумма не превращается в расход', () => {
+  const r = parse('Потратил -5 рублей');
+  assert.equal(r.type, 'expense');
+  assert.equal(r.amount_byn, null, '«-5 рублей» — не +5');
+  assert.equal(r.title, 'Расход');
+  assert.equal(PARSER.extractMoney('-5 рублей'), null);
+  assert.equal(PARSER.extractMoney('−5 руб'), null);
+  // дефис-разделитель с пробелом — это обычная сумма
+  assert.equal(parse('Купил молоко - 5 рублей').amount_byn, 5);
+});
+test('нулевые граммы не превращаются в порцию 100 г', () => {
+  const product = P.products.find(p => p.name === 'Гречка варёная');
+  assert.equal(PARSER.extractQuantity('0 г', product).grams, 0);
+  assert.equal(parse('Съел 0 г гречки'), null, 'нулевой приём пищи не записываем');
+  assert.equal(parse('Съел 0 г гречки, 100 г риса').items.length, 1);
+  assert.equal(parse('Съел гречку').items[0].grams, 100, 'без количества — порция по умолчанию');
+});
+test('«в воскресенье» в воскресенье — следующая неделя', () => {
+  // NOW = вс, 27.12.2026 14:00
+  const r = parse('Напомни в воскресенье в 10:00 позвонить');
+  const d = new Date(r.reminder_time);
+  assert.deepEqual([d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()], [2027, 0, 3, 10]);
+});
+test('parser.js и остальные скрипты без lookbehind (совместимость с iOS < 16.4)', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  for (const name of ['parser.js', 'core.js', 'sync.js', 'app.js', 'redesign.js']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'docs', name), 'utf8');
+    assert.doesNotMatch(src, /\(\?<[=!]/, name + ' содержит lookbehind (?<…)');
+  }
 });
 
 console.log('\nПройдено тестов: ' + passed);

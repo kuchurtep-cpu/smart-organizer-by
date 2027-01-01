@@ -257,6 +257,13 @@ class ApiTests(unittest.TestCase):
         finally:
             os.environ["API_TOKEN"] = ""
 
+    def test_parse_body_too_large_early_413(self):
+        # Огромный JSON отсекается по Content-Length ещё до чтения тела и валидации.
+        big = b'{"text":"' + b"x" * (70 * 1024) + b'"}'
+        r = self.client.post("/parse", content=big, headers={"Content-Type": "application/json"})
+        self.assertEqual(r.status_code, 413)
+        self.assertEqual(r.json()["error"], "payload_too_large")
+
     def test_rate_limit(self):
         main._RATE_LIMIT = 2
         codes = [self.client.post("/parse", json={"text": "тест"}).status_code for _ in range(3)]
@@ -322,7 +329,7 @@ class TranscribeTests(unittest.TestCase):
             return "x"
 
         main.transcribe_audio = fake
-        r = self.client.post("/transcribe", files={"file": ("voice.ogg", b"abc", "audio/ogg")})
+        r = self.client.post("/transcribe", files={"file": ("voice.ogg", b"OggS-audio", "audio/ogg")})
         self.assertEqual(r.status_code, 503)
         body = r.json()
         self.assertFalse(body["ok"])
@@ -333,7 +340,7 @@ class TranscribeTests(unittest.TestCase):
     def test_transcribe_auth_and_validation(self):
         os.environ["API_TOKEN"] = "secret123"
         try:
-            r = self.client.post("/transcribe", files={"file": ("voice.ogg", b"abc", "audio/ogg")})
+            r = self.client.post("/transcribe", files={"file": ("voice.ogg", b"OggS-audio", "audio/ogg")})
             self.assertEqual(r.status_code, 401)
 
             async def fake(data, filename="voice.ogg"):
@@ -354,20 +361,43 @@ class TranscribeTests(unittest.TestCase):
             r = self.client.post("/transcribe", headers=headers,
                                  files={"file": ("voice.wav", big, "audio/wav")})
             self.assertEqual(r.status_code, 413)
-            # корректный mp3/wav с токеном
-            for ext, ctype in (("voice.mp3", "audio/mpeg"), ("voice.wav", "audio/wav")):
+            # корректный mp3/wav с токеном (валидные сигнатуры файлов)
+            for ext, ctype, payload in (
+                ("voice.mp3", "audio/mpeg", b"ID3-audio"),
+                ("voice.wav", "audio/wav", b"RIFF\x00\x00\x00\x00WAVEfmt "),
+            ):
                 r = self.client.post("/transcribe", headers=headers,
-                                     files={"file": (ext, b"abc", ctype)})
+                                     files={"file": (ext, payload, ctype)})
                 self.assertEqual(r.status_code, 200)
         finally:
             os.environ["API_TOKEN"] = ""
+
+    def test_transcribe_rejects_wrong_signature(self):
+        called = []
+
+        async def fake(data, filename="voice.ogg"):
+            called.append(1)
+            return "x"
+
+        main.transcribe_audio = fake
+        # Расширение допустимо, но содержимое не является аудио нужного формата
+        for name, payload, ctype in (
+            ("voice.ogg", b"not-an-ogg", "audio/ogg"),
+            ("voice.mp3", b"abc", "audio/mpeg"),
+            ("voice.wav", b"ID3-not-wav", "audio/wav"),
+            ("voice.ogg", b"\xff\xd8\xff-jpeg", "audio/ogg"),
+        ):
+            r = self.client.post("/transcribe", files={"file": (name, payload, ctype)})
+            self.assertEqual(r.status_code, 422, name)
+            self.assertIn("не соответствует формату", r.json()["detail"])
+        self.assertEqual(called, [])  # до тяжёлого распознавания дело не дошло
 
     def test_transcribe_upstream_error_502(self):
         async def broken(data, filename="voice.ogg"):
             raise main.TranscriptionError("битый файл")
 
         main.transcribe_audio = broken
-        r = self.client.post("/transcribe", files={"file": ("voice.ogg", b"abc", "audio/ogg")})
+        r = self.client.post("/transcribe", files={"file": ("voice.ogg", b"OggS-audio", "audio/ogg")})
         self.assertEqual(r.status_code, 502)
         self.assertEqual(r.json()["error"], "transcription_failed")
 
@@ -745,14 +775,14 @@ class ReceiptApiTests(unittest.TestCase):
 
     def test_parse_receipt_qr_only_without_ocr(self):
         seen = self._mock(qr={"raw": "https://receipt.nalog.gov.by/x?sum=5", "amount": 5.0}, ocr="")
-        r = self.client.post("/parse-receipt", files={"file": ("receipt.png", b"png", "image/png")})
+        r = self.client.post("/parse-receipt", files={"file": ("receipt.png", b"\x89PNG\r\n\x1a\npng", "image/png")})
         self.assertEqual(r.status_code, 200)
         self.assertEqual(seen["qr"]["amount"], 5.0)
         self.assertTrue(seen["now"])  # now не передан — подставлено текущее время
 
     def test_parse_receipt_422_when_nothing_recognized(self):
         self._mock(qr={}, ocr="   ")
-        r = self.client.post("/parse-receipt", files={"file": ("receipt.jpg", b"jpeg", "image/jpeg")})
+        r = self.client.post("/parse-receipt", files={"file": ("receipt.jpg", b"\xff\xd8\xff\xe0jpeg", "image/jpeg")})
         self.assertEqual(r.status_code, 422)
         # пустой файл и неверное расширение
         r = self.client.post("/parse-receipt", files={"file": ("receipt.jpg", b"", "image/jpeg")})
@@ -764,11 +794,29 @@ class ReceiptApiTests(unittest.TestCase):
         r = self.client.post("/parse-receipt", files={"file": ("receipt.jpg", big, "image/jpeg")})
         self.assertEqual(r.status_code, 413)
 
+    def test_parse_receipt_rejects_wrong_signature(self):
+        called = []
+        self._mock()
+        orig_qr = main.extract_qr_data
+        main.extract_qr_data = lambda data: called.append(1) or {}
+        try:
+            for name, payload in (
+                ("receipt.jpg", b"not-an-image"),
+                ("receipt.png", b"\xff\xd8\xff-jpeg"),   # JPEG под видом PNG
+                ("receipt.jpg", b"GIF89a"),              # GIF не поддерживается
+            ):
+                r = self.client.post("/parse-receipt", files={"file": (name, payload, "image/jpeg")})
+                self.assertEqual(r.status_code, 422, name)
+                self.assertIn("не соответствует формату", r.json()["detail"])
+            self.assertEqual(called, [])  # QR/OCR не запускались
+        finally:
+            main.extract_qr_data = orig_qr
+
     def test_parse_receipt_auth(self):
         os.environ["API_TOKEN"] = "secret123"
         try:
             self._mock()
-            files = {"file": ("receipt.jpg", b"jpeg", "image/jpeg")}
+            files = {"file": ("receipt.jpg", b"\xff\xd8\xff\xe0jpeg", "image/jpeg")}
             self.assertEqual(self.client.post("/parse-receipt", files=files).status_code, 401)
             r = self.client.post("/parse-receipt", files=files, headers={"Authorization": "Bearer wrong"})
             self.assertEqual(r.status_code, 401)
@@ -778,7 +826,7 @@ class ReceiptApiTests(unittest.TestCase):
             os.environ["API_TOKEN"] = ""
 
     def test_parse_receipt_ocr_and_ai_errors(self):
-        files = {"file": ("receipt.jpg", b"jpeg", "image/jpeg")}
+        files = {"file": ("receipt.jpg", b"\xff\xd8\xff\xe0jpeg", "image/jpeg")}
         main.extract_qr_data = lambda data: {}
 
         def ocr_not_configured(data):
@@ -818,7 +866,7 @@ class ReceiptApiTests(unittest.TestCase):
     def test_parse_receipt_rate_limit(self):
         main._RATE_LIMIT = 1
         self._mock()
-        files = {"file": ("receipt.jpg", b"jpeg", "image/jpeg")}
+        files = {"file": ("receipt.jpg", b"\xff\xd8\xff\xe0jpeg", "image/jpeg")}
         r1 = self.client.post("/parse-receipt", files=files)
         r2 = self.client.post("/parse-receipt", files=files)
         self.assertEqual([r1.status_code, r2.status_code], [200, 429])

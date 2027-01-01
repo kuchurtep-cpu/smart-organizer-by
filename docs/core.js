@@ -67,11 +67,15 @@
   function round(x, d) { var m = Math.pow(10, d || 0); return Math.round((Number(x) || 0) * m) / m; }
   function num(v, fallback) { if (v === null || v === undefined || v === '') return fallback; var n = typeof v === 'number' ? v : parseFloat(String(v).replace(',', '.')); return isFinite(n) ? n : fallback; }
 
-  /* Деньги: только целые копейки. "2,50" -> 250, "2.5" -> 250, 15 -> 1500 (если число). */
+  /* Деньги: только целые копейки. "2,50" -> 250, "2.5" -> 250, 15 -> 1500 (если число).
+   * "1.250,50" / "1 250,50" -> 125050: при наличии запятой точки — разделители тысяч. */
   function toKop(value) {
     if (value === null || value === undefined || value === '') return 0;
     if (typeof value === 'number') return Math.round(value * 100);
-    var s = String(value).trim().replace(/\s+/g, '').replace(',', '.').replace(/[^\d.\-]/g, '');
+    var s = String(value).trim().replace(/\s+/g, '');
+    if (s.indexOf(',') > -1) s = s.replace(/\./g, '').replace(',', '.');
+    else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+    s = s.replace(/[^\d.\-]/g, '');
     if (!s || s === '-' || s === '.') return 0;
     var neg = s.charAt(0) === '-'; if (neg) s = s.slice(1);
     var parts = s.split('.');
@@ -245,7 +249,12 @@
     var s = String(text || '').toLowerCase().replace(/ё/g, 'е');
     for (var i = 0; i < CATEGORY_RULES.length; i++) {
       var words = CATEGORY_RULES[i][1].split(',');
-      for (var j = 0; j < words.length; j++) if (s.indexOf(words[j]) !== -1) return CATEGORY_RULES[i][0];
+      for (var j = 0; j < words.length; j++) {
+        // Совпадение только с начала слова: «магазин» не содержит «газ» (ЖКХ),
+        // а «каждый» и «дождевик» — не «жд» (Транспорт).
+        var w = words[j].trim();
+        if (w && new RegExp('(^|[^а-яa-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).test(s)) return CATEGORY_RULES[i][0];
+      }
     }
     if (store && store !== 'Другой') return 'Продукты';
     return 'Другое';

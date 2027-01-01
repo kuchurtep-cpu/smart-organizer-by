@@ -27,6 +27,8 @@
   var applying = false;      // пока true — save() приложения не должен запускать sync
   var timer = null, syncing = false, queued = false;
   var lastError = '';
+  var failures = 0;
+  var SYNC_TIMEOUT_MS = 20000;
 
   function st() {
     var s = getState && getState();
@@ -44,6 +46,10 @@
     if (!u) return '';
     if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
     return u;
+  }
+  function isMixedUrl(u) {
+    try { return typeof location !== 'undefined' && location.protocol === 'https:' && /^http:\/\//i.test(String(u || '').trim()); }
+    catch (e) { return false; }
   }
   function canon(v) {
     // Детерминированный JSON: ключи объектов отсортированы -> сопоставимые отпечатки.
@@ -205,6 +211,25 @@
 
   function notify(msg, kind) { if (toastFn) toastFn(msg, kind || ''); }
 
+  /* fetch с таймаутом: «полумёртвая» сеть не должна вешать синхронизацию навсегда. */
+  function fetchWithTimeout(url, opts, ms) {
+    opts = opts || {};
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var t = null;
+    if (ctrl) {
+      opts.signal = ctrl.signal;
+      t = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, ms || SYNC_TIMEOUT_MS);
+    }
+    return fetch(url, opts).then(function (res) {
+      if (t) clearTimeout(t);
+      return res;
+    }, function (e) {
+      if (t) clearTimeout(t);
+      if (e && e.name === 'AbortError') throw new Error('Сервер синхронизации не ответил вовремя');
+      throw e;
+    });
+  }
+
   /* --- главный цикл --- */
   function run() {
     if (!connected()) { renderStatus(); return Promise.resolve(); }
@@ -213,6 +238,8 @@
     renderStatus();
     var c = st();
     var state = getState();
+    var tokenSent = c.token;
+    var retry = false;
     var payload = {
       base_rev: c.rev || null,
       base_profile_rev: c.profileRev || 0,
@@ -224,16 +251,19 @@
     if (d) { payload.changes = d.changes; payload.tombstones = d.tombstones; }
     var profileJson = canon(state.profile || {});
     if (profileJson !== c.profileHash) payload.profile = state.profile;
+    var sentFp = fpAll(state);
 
-    return fetch(c.url + '/sync', {
+    return fetchWithTimeout(c.url + '/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + c.token },
       body: JSON.stringify(payload)
-    }).then(function (res) {
+    }, SYNC_TIMEOUT_MS).then(function (res) {
       if (res.status === 401) {
         // токен отозван/истёк — выходим из подключения, данные остаются локально
-        disconnect(true);
-        notify('Сессия синхронизации истекла — подключите устройство заново (команда /link в боте)', 'warn', true);
+        if (c.token === tokenSent) {
+          disconnect(true);
+          notify('Сессия синхронизации истекла — подключите устройство заново (команда /link в боте)', 'warn', true);
+        }
         return null;
       }
       if (!res.ok) {
@@ -244,21 +274,64 @@
       return res.json();
     }).then(function (res) {
       if (!res) return;
+      // Пока запрос был в пути, состояние могли заменить (импорт/сброс) или переподключить аккаунт.
+      if (getState() !== state || !c.token || c.token !== tokenSent) { queued = true; return; }
+      // Правки/удаления, сделанные во время запроса, нельзя терять. Запоминаем их до
+      // применения ответа, а отпечатки возвращаем к отправленным — тогда следующий sync
+      // отправит эти правки/надгробия на сервер (а не пометит их как уже сохранённые).
+      var diff = ENTITIES.map(function (k) {
+        var list = state[stateKey(k)] || [], now = fpOf(list);
+        return {
+          k: k,
+          edited: list.filter(function (r) { return r && r.id && now[String(r.id)] !== sentFp[k][String(r.id)]; }),
+          deleted: Object.keys(sentFp[k] || {}).filter(function (id) { return !(id in now); })
+        };
+      });
+      var profileEdited = canon(state.profile || {}) !== profileJson;
+      if (profileEdited) res.profile = null; // не затираем профиль, изменённый во время запроса
       var r = applyResponse(state, res);
       c.rev = typeof res.rev === 'number' ? res.rev : c.rev;
       c.profileRev = typeof res.profile_rev === 'number' ? res.profile_rev : c.profileRev;
-      c.profileHash = canon(state.profile || {});
-      c.fp = fpAll(state); // отпечатки обновляем только после успешного ответа
+      var fp = fpAll(state);
+      var hadLocal = false;
+      diff.forEach(function (d) {
+        var sk = stateKey(d.k), drop = {};
+        d.edited.forEach(function (x) { drop[String(x.id)] = 1; });
+        d.deleted.forEach(function (id) { drop[id] = 1; });
+        if (d.edited.length || d.deleted.length) hadLocal = true;
+        if (d.edited.length || d.deleted.length) {
+          state[sk] = (state[sk] || []).filter(function (x) { return !(x && x.id && drop[String(x.id)]); }).concat(d.edited);
+        }
+        d.edited.forEach(function (x) {
+          var id = String(x.id);
+          if (sentFp[d.k] && sentFp[d.k][id] !== undefined) fp[d.k][id] = sentFp[d.k][id];
+          else if (fp[d.k]) delete fp[d.k][id];
+        });
+        d.deleted.forEach(function (id) {
+          if (sentFp[d.k] && sentFp[d.k][id] !== undefined) fp[d.k][id] = sentFp[d.k][id];
+        });
+      });
+      c.fp = fp;
+      c.profileHash = profileEdited ? profileJson : canon(state.profile || {});
+      if (hadLocal) { r.changed = true; queued = true; }
       c.lastSyncAt = new Date().toISOString();
+      failures = 0;
       applying = true;
       try { if (commitFn) commitFn(state, r); } finally { applying = false; }
       renderStatus();
     }).catch(function (e) {
       lastError = String((e && e.message) || e);
+      failures += 1;
+      retry = true;
       renderStatus();
     }).then(function () {
       syncing = false;
       if (queued) { queued = false; return schedule(0); }
+      if (retry && connected()) {
+        // Экспоненциальный бэкофф при сетевых сбоях/ошибках сервера (до 60 с).
+        var delay = Math.min(60000, 2000 * Math.pow(2, Math.min(failures - 1, 5)));
+        return schedule(delay);
+      }
     });
   }
   function schedule(delay) {
@@ -276,10 +349,16 @@
     var c = st();
     var headers = { 'Content-Type': 'application/json' };
     if (withToken && c.token) headers['Authorization'] = 'Bearer ' + c.token;
-    return fetch(c.url + path, { method: 'POST', headers: headers, body: JSON.stringify(body || {}) })
+    return fetchWithTimeout(c.url + path, { method: 'POST', headers: headers, body: JSON.stringify(body || {}) }, SYNC_TIMEOUT_MS)
       .then(function (res) {
         return res.json().catch(function () { return null; }).then(function (b) {
-          if (!res.ok) throw new Error((b && b.error) || 'Ошибка сервера (' + res.status + ')');
+          if (!res.ok) {
+            if (b && b.error) throw new Error(b.error);
+            if (res.status === 405) {
+              throw new Error('по адресу ' + c.url + ' нет Sync API бота (ответ 405). Укажите адрес сервера синхронизации — например http://127.0.0.1:8085, — а не адрес самого приложения');
+            }
+            throw new Error('Ошибка сервера (' + res.status + ')');
+          }
           return b || {};
         });
       });
@@ -300,6 +379,7 @@
     var c = st();
     var url = normUrl(urlRaw);
     if (!url) { notify('Укажите URL сервера синхронизации', 'warn'); return Promise.resolve(false); }
+    if (isMixedUrl(url)) { notify('Страница открыта по HTTPS — браузер заблокирует HTTP-адрес синхронизации. Укажите https://', 'warn', 6500); return Promise.resolve(false); }
     code = String(code || '').trim().toUpperCase();
     if (code.length !== 6) { notify('Код привязки — 6 символов из команды /link в боте', 'warn'); return Promise.resolve(false); }
     var prevUrl = c.url;

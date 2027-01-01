@@ -50,8 +50,8 @@ if (base === head) {
 const changed = git(['diff', '--name-only', base, 'HEAD', '--', 'docs']).split(/\r?\n/).filter(Boolean);
 // Файлы, которые реально отдаются браузеру и кэшируются service worker.
 const APP_FILES = new Set([
-  'docs/index.html', 'docs/style.css', 'docs/products.js', 'docs/core.js', 'docs/parser.js',
-  'docs/sync.js', 'docs/app.js', 'docs/manifest.webmanifest', 'docs/icon.svg', 'docs/sw.js',
+  'docs/index.html', 'docs/style.css', 'docs/redesign.css', 'docs/products.js', 'docs/core.js', 'docs/parser.js',
+  'docs/sync.js', 'docs/app.js', 'docs/redesign.js', 'docs/manifest.webmanifest', 'docs/icon.svg', 'docs/sw.js',
   'docs/icon-192.png', 'docs/icon-512.png', 'docs/icon-maskable-512.png', 'docs/icon-maskable.svg',
   'docs/apple-touch-icon.png'
 ]);

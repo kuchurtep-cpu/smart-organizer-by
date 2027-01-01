@@ -232,12 +232,15 @@ async def cmd_link(message: Message, storage: Storage, cfg: Config) -> None:
         return
     code = make_pair_code()
     await storage.create_pair_code(message.from_user.id, code, now_local_iso(cfg.tz), ttl_min=10)
+    sync_url = cfg.sync_public_url or f"http://127.0.0.1:{cfg.sync_port}"
     await message.answer(
         "🔗 <b>Код привязки устройства</b>\n\n"
-        f"Код: <code>{code}</code> (действует 10 минут, одноразовый).\n\n"
+        f"Код: <code>{code}</code> (действует 10 минут, одноразовый).\n"
+        f"URL сервера: <code>{sync_url}</code>\n\n"
         "Откройте приложение «Умный день» → Настройки → «Синхронизация с Telegram» → "
-        "введите код и нажмите «Подключить». После этого дела, покупки, питание, расходы "
-        "и «Мои продукты» будут автоматически синхронизироваться между ботом и приложением."
+        "введите URL сервера (не адрес самого приложения!) и код, затем нажмите «Подключить». "
+        "После этого дела, покупки, питание, расходы и «Мои продукты» будут автоматически "
+        "синхронизироваться между ботом и приложением."
     )
 
 

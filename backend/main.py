@@ -42,13 +42,32 @@ from transcriber import (
 log = logging.getLogger("smartlife.backend")
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 МБ на аудио/изображение
+MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024  # запас на multipart-заголовки/границы
+MAX_JSON_BYTES = 64 * 1024  # JSON-запросы (/parse) маленькие
 
 load_dotenv()
+# Одновременные тяжёлые задачи (Whisper/OCR) ограничиваем, чтобы не переполнить RAM.
+_HEAVY = asyncio.Semaphore(max(1, int(os.getenv("HEAVY_CONCURRENCY", "2") or "2")))
 
 APP_NAME = "smartlife-by-api"
 VERSION = "0.2.0"
 
 app = FastAPI(title="SmartLife BY API", version=VERSION, description="ИИ-разбор фраз для органайзера SmartLife BY")
+
+
+@app.middleware("http")
+async def _limit_body_size(request: Request, call_next):
+    """Ранний отказ по Content-Length: не читаем в память заведомо огромное тело."""
+    if request.method == "POST":
+        raw = request.headers.get("content-length")
+        if raw and raw.isdigit():
+            size = int(raw)
+            path = request.url.path
+            if path == "/parse" and size > MAX_JSON_BYTES:
+                return JSONResponse(status_code=413, content={"ok": False, "error": "payload_too_large", "fallback": True, "detail": "Слишком большой запрос"})
+            if path in ("/transcribe", "/parse-receipt") and size > MAX_REQUEST_BYTES:
+                return JSONResponse(status_code=413, content={"ok": False, "error": "payload_too_large", "fallback": True, "detail": "Файл больше 10 МБ"})
+    return await call_next(request)
 
 _origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
@@ -169,8 +188,27 @@ def _rate_limited(req: Request) -> JSONResponse | None:
     return None
 
 
+def _sniff_ok(ext: str, data: bytes) -> bool:
+    """Проверка сигнатуры (magic bytes): расширение должно соответствовать содержимому."""
+    if ext in (".jpg", ".jpeg"):
+        return data.startswith(b"\xff\xd8\xff")
+    if ext == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == ".webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if ext == ".bmp":
+        return data.startswith(b"BM")
+    if ext in (".ogg", ".oga"):
+        return data.startswith(b"OggS")
+    if ext == ".wav":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+    if ext == ".mp3":
+        return data.startswith(b"ID3") or (len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0)
+    return False
+
+
 async def _read_upload(file: UploadFile, allowed_extensions: set[str], kind: str) -> tuple[bytes, str]:
-    """Проверяет расширение/размер загруженного файла (не больше 10 МБ)."""
+    """Проверяет расширение/размер/сигнатуру загруженного файла (не больше 10 МБ)."""
     filename = (file.filename or "").strip()
     ext = Path(filename).suffix.lower()
     if ext not in allowed_extensions:
@@ -181,7 +219,15 @@ async def _read_upload(file: UploadFile, allowed_extensions: set[str], kind: str
         raise HTTPException(status_code=413, detail=f"{kind.capitalize()} больше 10 МБ")
     if not data:
         raise HTTPException(status_code=422, detail=f"Пустой {kind}-файл")
+    if not _sniff_ok(ext, data):
+        raise HTTPException(status_code=422, detail=f"Содержимое {kind}-файла не соответствует формату {ext}")
     return data, filename
+
+
+async def _run_heavy(fn, *args):
+    """Запускает блокирующую тяжёлую функцию в потоке с ограничением параллельности."""
+    async with _HEAVY:
+        return await asyncio.to_thread(fn, *args)
 
 
 @app.get("/")
@@ -237,7 +283,8 @@ async def transcribe_endpoint(
                      "detail": "WHISPER_MODEL не задан — голосовой ввод отключён"},
         )
     try:
-        text = await transcribe_audio(data, filename)
+        async with _HEAVY:
+            text = await transcribe_audio(data, filename)
     except WhisperNotConfigured as exc:
         return JSONResponse(
             status_code=503,
@@ -269,7 +316,7 @@ async def parse_receipt_endpoint(
     now_iso = (now or "").strip() or datetime.datetime.now().astimezone().replace(microsecond=0).isoformat()
 
     try:
-        qr_meta = await asyncio.to_thread(extract_qr_data, data)
+        qr_meta = await _run_heavy(extract_qr_data, data)
     except Exception:  # QR — необязательный источник: без него парсим по OCR
         log.warning("Не удалось извлечь QR из чека", exc_info=True)
         qr_meta = {}
@@ -277,7 +324,7 @@ async def parse_receipt_endpoint(
         qr_meta = {}
 
     try:
-        ocr_text = await asyncio.to_thread(extract_text_ocr, data)
+        ocr_text = await _run_heavy(extract_text_ocr, data)
     except ReceiptOCRNotConfigured as exc:
         return JSONResponse(
             status_code=503,

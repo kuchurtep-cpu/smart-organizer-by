@@ -10,18 +10,22 @@
 
   var state = null, ui = null, pending = null, modalState = null;
 
-  /* Публичный бесплатный ИИ-бэкенд (Render) и общий токен доступа к нему.
-   * Новые пользователи получают рабочий ИИ-разбор сразу, без ручной настройки;
-   * в «Настройках» адрес и токен можно заменить на свой сервер. */
+  /* Публичный бесплатный ИИ-бэкенд (Render). Общий токен доступа в клиентском коде
+   * больше не хранится: пользователь вводит свой токен в «Настройках» (type="password"),
+   * а старый общий токен стирается из localStorage одноразовой миграцией ниже. */
   var AI_BACKEND_URL = 'https://smartlife-api-pe8x.onrender.com';
-  var AI_API_TOKEN = '8b394449bb9549c094fd847634d8a7c9';
 
   /* Старые настройки по умолчанию (localhost:8000, пустой токен, ИИ выключен) считаем
-   * «ещё не настроено» и переводим на публичный бэкенд — и при загрузке, и при импорте. */
+   * «ещё не настроено» и переводим на публичный бэкенд — и при загрузке, и при импорте.
+   * tokenMigrated: у прежних установок с публичным URL удаляем зашитый когда-то токен. */
   function upgradeSettings(s) {
     if (!s || typeof s !== 'object') return s;
     if (s.backendUrl === 'http://localhost:8000' && !s.apiToken && !s.aiEnabled) {
-      s.backendUrl = AI_BACKEND_URL; s.apiToken = AI_API_TOKEN; s.aiEnabled = true;
+      s.backendUrl = AI_BACKEND_URL; s.aiEnabled = true;
+    }
+    if (s.tokenMigrated !== 1) {
+      if (s.backendUrl === AI_BACKEND_URL) s.apiToken = '';
+      s.tokenMigrated = 1;
     }
     return s;
   }
@@ -31,7 +35,7 @@
     return {
       version: 1, profile: Object.assign({}, C.DEFAULT_PROFILE),
       tasks: [], shopping: [], meals: [], expenses: [], weights: [], priceHistory: [], myProducts: [],
-      settings: { backendUrl: AI_BACKEND_URL, aiEnabled: true, apiToken: AI_API_TOKEN, lastExportAt: '' },
+      settings: { backendUrl: AI_BACKEND_URL, aiEnabled: true, apiToken: '', tokenMigrated: 1, lastExportAt: '' },
       sync: { url: '', token: '', userId: 0, rev: 0, profileRev: 0, fp: {}, profileHash: '', lastSyncAt: '' }
     };
   }
@@ -43,7 +47,9 @@
       var s = JSON.parse(raw);
       if (!s || typeof s !== 'object') return base;
       base.profile = Object.assign(base.profile, s.profile || {});
-      base.settings = upgradeSettings(Object.assign(base.settings, s.settings || {}));
+      var storedSettings = (s.settings && typeof s.settings === 'object') ? s.settings : {};
+      upgradeSettings(storedSettings);
+      base.settings = upgradeSettings(Object.assign(base.settings, storedSettings));
       if (s.sync && typeof s.sync === 'object') base.sync = Object.assign(base.sync, s.sync);
       ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory', 'myProducts'].forEach(function (k) {
         if (Array.isArray(s[k])) base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; });
@@ -219,7 +225,10 @@
       if (mk.budget > 0) html += '<div class="dash-sub">Месяц: ' + C.fmtBYN(mk.spent) + ' / ' + C.fmtBYN(mk.budget) + '</div>';
     } else {
       html += '<div class="dash-big">— <small>лимит не задан</small></div>';
-      html += '<div class="dash-sub">Потрачено сегодня: ' + C.fmtBYN(spent) + '. <button class="link-btn" type="button" data-action="goto" data-tab="settings">Задать бюджет</button></div>';
+      // Пустой bar--empty нужен, чтобы карточка бюджета всегда оставалась кольцом рядом с КБЖУ.
+      html += barHtml(0, 'bar--budget bar--empty');
+      html += '<div class="dash-sub">Потрачено сегодня: ' + C.fmtBYN(spent) + '.</div>';
+      html += '<div class="dash-sub"><button class="link-btn" type="button" data-action="goto" data-tab="settings">Задать бюджет</button></div>';
     }
     html += '</div>';
     box.innerHTML = html;
@@ -851,10 +860,12 @@
     }
     var url = $('#pf-backend').value.trim().replace(/\/+$/, '');
     if (url && !/^https?:\/\//i.test(url)) { toast('URL бэкенда должен начинаться с http:// или https://', 'warn'); $('#pf-backend').focus(); return; }
+    if (url && isMixedContentUrl(url)) { toast('Страница открыта по HTTPS — браузер заблокирует HTTP-адрес бэкенда. Укажите https:// (или откройте приложение по http:// для локального сервера)', 'warn', 6000); $('#pf-backend').focus(); return; }
     state.profile = Object.assign({}, state.profile, p);
     state.settings.backendUrl = url;
     state.settings.aiEnabled = !!$('#pf-ai').checked;
     state.settings.apiToken = $('#pf-token').value.trim();
+    state.settings.tokenMigrated = 1;
     pending = null; renderPreview();
     save(); fillSettingsForm(); renderAll(); refreshAiStatus();
     toast('Настройки сохранены, нормы пересчитаны', 'ok');
@@ -867,7 +878,7 @@
     // экспорт можно безопасно пересылать и хранить в облаке.
     // Rev/отпечатки сбрасываем: после импорта на новом устройстве будет полный снимок с сервера.
     var copy = JSON.parse(JSON.stringify(state));
-    if (copy && copy.settings) { copy.settings.apiToken = AI_API_TOKEN; copy.settings.backendUrl = AI_BACKEND_URL; }
+    if (copy && copy.settings) { copy.settings.apiToken = ''; copy.settings.backendUrl = AI_BACKEND_URL; copy.settings.tokenMigrated = 1; }
     if (copy && copy.sync) {
       copy.sync.url = ''; copy.sync.userId = 0;
       copy.sync.token = ''; copy.sync.rev = 0; copy.sync.profileRev = 0;
@@ -901,12 +912,23 @@
       toast('Данные восстановлены из резервной копии', 'ok');
     } catch (e) { toast('Не удалось восстановить резервную копию', 'err'); }
   }
+  var MAX_IMPORT_ITEMS = 20000;
+  var MAX_IMPORT_BYTES = 5 * 1024 * 1024;
   function sanitizeLoaded(s) {
     if (!s || typeof s !== 'object') throw new Error('bad');
     if (!s.profile && !s.settings && !Array.isArray(s.tasks)) throw new Error('bad');
     var base = freshState();
     base.profile = Object.assign(base.profile, s.profile || {});
-    base.settings = upgradeSettings(Object.assign(base.settings, s.settings || {}));
+    // Импорт/восстановление не меняет настройки этого устройства: адрес бэкенда, токен API
+    // и переключатель ИИ остаются текущими (токены из файла не подставляем).
+    var cur = (state && state.settings) || {};
+    base.settings = Object.assign({}, base.settings, {
+      backendUrl: cur.backendUrl !== undefined ? cur.backendUrl : base.settings.backendUrl,
+      apiToken: cur.apiToken || '',
+      aiEnabled: cur.aiEnabled !== undefined ? !!cur.aiEnabled : base.settings.aiEnabled,
+      tokenMigrated: 1,
+      lastExportAt: (s.settings && typeof s.settings.lastExportAt === 'string') ? s.settings.lastExportAt : ''
+    });
     if (s.sync && typeof s.sync === 'object') base.sync = Object.assign(base.sync, s.sync);
     // Привязку этого устройства импорт не меняет: адрес и токен синхронизации остаются
     // текущими, а курсор сбрасывается — данные из файла сверятся с сервером заново.
@@ -917,13 +939,15 @@
     base.sync.rev = 0; base.sync.profileRev = 0; base.sync.fp = {}; base.sync.profileHash = ''; base.sync.lastSyncAt = '';
     ['tasks', 'shopping', 'meals', 'expenses', 'weights', 'priceHistory', 'myProducts'].forEach(function (k) {
       if (Array.isArray(s[k])) {
-        base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; }).map(function (x) { return x.id ? x : Object.assign({ id: uid() }, x); });
+        base[k] = s[k].filter(function (x) { return x && typeof x === 'object'; }).slice(0, MAX_IMPORT_ITEMS)
+          .map(function (x) { return x.id ? x : Object.assign({ id: uid() }, x); });
       }
     });
     (base.myProducts || []).forEach(function (p) { p.source = 'my'; if (!p.per100 || typeof p.per100 !== 'object') p.per100 = {}; if (!Array.isArray(p.aliases)) p.aliases = [PARSER.norm(p.name)]; });
     return base;
   }
   function importData(file) {
+    if (file && file.size > MAX_IMPORT_BYTES) { toast('Файл слишком большой для импорта (максимум 5 МБ)', 'err', 5500); return; }
     var reader = new FileReader();
     reader.onload = function () {
       try {
@@ -1018,10 +1042,22 @@
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
   }
   function backendBase() { return String(state.settings.backendUrl || '').trim().replace(/\/+$/, ''); }
+  /* Браузер блокирует запросы со страницы HTTPS к http://-адресам (mixed content). */
+  function isMixedContentUrl(url) {
+    try { return location.protocol === 'https:' && /^http:\/\//i.test(String(url || '').trim()); }
+    catch (e) { return false; }
+  }
   function authHeaders(extra) {
     var h = extra || {};
     if (state.settings.apiToken) h.Authorization = 'Bearer ' + state.settings.apiToken;
     return h;
+  }
+  /* Публичный ИИ-бэкенд без токена в настройках недоступен (общий токен из кода убран):
+   * не дёргаем его вхолостую и честно говорим, что нужен личный токен API. */
+  function needsToken(base) { return base === AI_BACKEND_URL && !state.settings.apiToken; }
+  function aiUsable() {
+    var base = backendBase();
+    return !!state.settings.aiEnabled && !!base && !isMixedContentUrl(base) && !needsToken(base);
   }
   function typeLabel(t) { return { task: 'Дело / напоминание', shopping: 'Список покупок', food: 'Питание', expense: 'Расход' }[t] || t; }
   function guessMealType(d) { var h = new Date(d).getHours(); return h < 11 ? 'Завтрак' : h < 16 ? 'Обед' : h < 22 ? 'Ужин' : 'Перекус'; }
@@ -1033,6 +1069,8 @@
     var base = backendBase();
     if (!state.settings.aiEnabled) { set('status--local', 'Локальный разбор', 'ИИ-разбор выключен в настройках — фразы разбираются встроенным парсером'); return; }
     if (!base) { set('status--local', 'Локальный разбор', 'URL ИИ-бэкенда не задан — используется встроенный парсер'); return; }
+    if (isMixedContentUrl(base)) { set('status--warn', 'ИИ недоступен (HTTP на HTTPS)', 'Страница открыта по HTTPS — браузер блокирует HTTP-адрес бэкенда ' + base + '. Укажите https:// в настройках.'); return; }
+    if (needsToken(base)) { set('status--warn', 'ИИ: нужен токен API', 'Публичный ИИ-бэкенд требует токен доступа: вставьте его в Настройках в поле «Токен API». Пока фразы разбираются встроенным парсером.'); return; }
     set('status--local', 'Проверка ИИ…', 'Проверяем доступность ' + base);
     var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 4000);
@@ -1050,6 +1088,7 @@
   function callBackend(text, now) {
     var base = backendBase();
     if (!base) return Promise.reject(new Error('URL бэкенда не задан'));
+    if (isMixedContentUrl(base)) return Promise.reject(new Error('mixed content: HTTPS-страница не может обращаться к HTTP-бэкенду'));
     var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 16000);
     var opts = { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ text: text, now: localIso(now) }) };
@@ -1226,7 +1265,7 @@
     var now = new Date();
     smartBusy = true; setSmartBusy(true);
     hint.classList.remove('is-error');
-    var useAi = !!state.settings.aiEnabled && !!backendBase();
+    var useAi = aiUsable();
     hint.textContent = useAi ? 'Разбираю фразу с помощью ИИ…' : 'Разбираю фразу…';
     var done = function () { smartBusy = false; setSmartBusy(false); };
     var runLocal = function (note) {
@@ -1885,6 +1924,10 @@
       if (!hadController) return; // первый запуск — это обычная регистрация, не обновление
       showBanner();
     });
+    // Новый SW после activate присылает SW_UPDATED — показываем баннер обновления.
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      if (e.data && e.data.type === 'SW_UPDATED' && hadController) showBanner();
+    });
     navigator.serviceWorker.register('./sw.js').then(function (reg) {
       reg.addEventListener('updatefound', function () {
         var nw = reg.installing;
@@ -1893,6 +1936,10 @@
           if (nw.state === 'installed' && navigator.serviceWorker.controller) showBanner();
         });
       });
+      // Проверяем обновления при возврате на вкладку и раз в 30 минут.
+      var check = function () { if (!document.hidden) reg.update().catch(function () {}); };
+      document.addEventListener('visibilitychange', check);
+      setInterval(check, 30 * 60 * 1000);
     }).catch(function () {});
   }
 

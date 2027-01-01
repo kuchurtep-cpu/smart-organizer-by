@@ -641,13 +641,18 @@ class Storage:
     # --- синхронизация с PWA ---
 
     async def bump_rev(self, user_id: int) -> int:
-        """Увеличивает и возвращает монотонный счётчик изменений пользователя."""
+        """Увеличивает и возвращает монотонный счётчик изменений пользователя.
+
+        UPDATE ... RETURNING одним запросом: раньше UPDATE и SELECT были разными
+        await-точками, и две корутины (бот + sync) могли получить одинаковый rev.
+        """
         await self.db.execute(
             "INSERT INTO sync_state(user_id, rev) VALUES(?, 0) ON CONFLICT(user_id) DO NOTHING",
             (user_id,),
         )
-        await self.db.execute("UPDATE sync_state SET rev = rev + 1 WHERE user_id=?", (user_id,))
-        async with self.db.execute("SELECT rev FROM sync_state WHERE user_id=?", (user_id,)) as cur:
+        async with self.db.execute(
+            "UPDATE sync_state SET rev = rev + 1 WHERE user_id=? RETURNING rev", (user_id,)
+        ) as cur:
             row = await cur.fetchone()
         return int(row[0]) if row else 1
 
@@ -721,16 +726,22 @@ class Storage:
         await self.db.commit()
 
     async def claim_pair_code(self, code: str, now_iso: str) -> int | None:
-        """Одноразовый код привязки -> user_id. Недействительный/просроченный/повторный -> None."""
-        async with self.db.execute(
-            "SELECT user_id, expires_at, used FROM pair_codes WHERE code=?", (code,)
-        ) as cur:
-            row = await cur.fetchone()
-        if row is None or int(row["used"]) or (row["expires_at"] and row["expires_at"] < now_iso):
-            return None
-        await self.db.execute("UPDATE pair_codes SET used=1 WHERE code=?", (code,))
+        """Одноразовый код привязки -> user_id. Недействительный/просроченный/повторный -> None.
+
+        Атомарно: один UPDATE с условием used=0 и сроком действия; из двух одновременных
+        запросов код получит только один (rowcount == 1), остальные увидят None.
+        """
+        cur = await self.db.execute(
+            "UPDATE pair_codes SET used=1 WHERE code=? AND used=0"
+            " AND (expires_at IS NULL OR expires_at>=?)",
+            (code, now_iso),
+        )
         await self.db.commit()
-        return int(row["user_id"])
+        if cur.rowcount <= 0:
+            return None
+        async with self.db.execute("SELECT user_id FROM pair_codes WHERE code=?", (code,)) as cur2:
+            row = await cur2.fetchone()
+        return int(row["user_id"]) if row else None
 
     async def save_profile(self, user_id: int, data_json: str, content_hash: str,
                            now_iso: str, rev: int) -> None:
