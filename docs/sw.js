@@ -11,7 +11,7 @@
  * это удаляет устаревшие записи из кэша браузера. Забыть поможет проверка
  * `node scripts/check-sw-cache.mjs <base-ref>` и job sw-cache в GitHub Actions.
  */
-const CACHE = 'smartlife-by-v21';
+const CACHE = 'smartlife-by-v22';
 const CACHE_PREFIX = 'smartlife-by-';
 const NETWORK_TIMEOUT_MS = 4000;
 const ASSETS = [

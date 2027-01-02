@@ -29,10 +29,10 @@
       <div class="top-right">
         <span id="sync-status" class="status" role="status" aria-live="polite" title="" hidden><i></i><span>Синхронизация</span></span>
         <span id="ai-status" class="status status--local" role="status" aria-live="polite" title="Проверка ИИ-бэкенда…"><i></i><span>Локальный разбор</span></span>
-        <button id="btn-install" class="icon-btn" type="button" title="Установить приложение на телефон" aria-label="Установить приложение" hidden>📲</button>
-        <button id="btn-notify" class="icon-btn" type="button" title="Уведомления браузера" aria-label="Уведомления">🔔</button>
-        <button id="btn-to-bot" class="icon-btn" type="button" title="Отправить дела и питание в Telegram-бот" aria-label="Отправить в бот" hidden>📤</button>
-        <button id="btn-ics" class="icon-btn" type="button" title="Экспорт дел с напоминаниями в календарь (.ics)" aria-label="Экспорт в календарь">📅</button>
+        <button id="btn-install" class="icon-btn" type="button" title="Установить приложение на телефон" aria-label="Установить приложение" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg></button>
+        <button id="btn-notify" class="icon-btn" type="button" title="Уведомления браузера" aria-label="Уведомления"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></button>
+        <button id="btn-to-bot" class="icon-btn" type="button" title="Отправить дела и питание в Telegram-бот" aria-label="Отправить в бот" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg></button>
+        <button id="btn-ics" class="icon-btn" type="button" title="Экспорт дел с напоминаниями в календарь (.ics)" aria-label="Экспорт в календарь"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></button>
       </div>
     </div>
   </header>
@@ -42,7 +42,7 @@
       <h1 id="hero-title" class="sr-only">Что записать?</h1>
       <form id="smart-form" class="smart-form" autocomplete="off">
         <input id="smart-input" type="text" maxlength="500" placeholder="Купил молоко за 2.50, съел 2 яйца или напомни в 18:30…" aria-label="Умный ввод" enterkeyhint="send">
-        <button id="btn-mic" class="icon-btn mic-btn" type="button" title="Голосовой ввод" aria-label="Голосовой ввод">🎤</button>
+        <button id="btn-mic" class="icon-btn mic-btn" type="button" title="Голосовой ввод" aria-label="Голосовой ввод"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/></svg></button>
         <button class="primary-btn" type="submit">Записать</button>
       </form>
       <div id="smart-hint" class="hint-line" role="status" aria-live="polite"></div>
@@ -73,11 +73,11 @@
     <section id="dashboard" class="dash dash-stack" aria-label="Показатели дня"></section>
 
     <nav class="tabs" id="tabs" role="tablist" aria-label="Разделы">
-      <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="today"><span class="tab-icon" aria-hidden="true">📅</span>Сегодня</button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="shopping"><span class="tab-icon" aria-hidden="true">🛒</span>Покупки <span class="tab-badge" id="badge-shopping" hidden>0</span></button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="food" aria-label="Питание и КБЖУ"><span class="tab-icon" aria-hidden="true">🍽️</span><span class="tab-long">Питание и КБЖУ</span><span class="tab-short">Питание</span></button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="finance" aria-label="Финансы"><span class="tab-icon" aria-hidden="true">💰</span>Финансы</button>
-      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="settings" aria-label="Настройки"><span class="tab-icon" aria-hidden="true">⚙️</span>Настройки</button>
+      <button class="tab is-active" type="button" role="tab" aria-selected="true" data-tab="today"><span class="tab-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>Сегодня</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="shopping"><span class="tab-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg></span>Покупки <span class="tab-badge" id="badge-shopping" hidden>0</span></button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="food" aria-label="Питание и КБЖУ"><span class="tab-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg></span><span class="tab-long">Питание и КБЖУ</span><span class="tab-short">Питание</span></button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="finance" aria-label="Финансы"><span class="tab-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg></span>Финансы</button>
+      <button class="tab" type="button" role="tab" aria-selected="false" data-tab="settings" aria-label="Настройки"><span class="tab-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></span>Настройки</button>
     </nav>
 
     <!-- СЕГОДНЯ -->
@@ -211,7 +211,7 @@
           <button id="btn-save-profile" class="primary-btn" type="button">Сохранить настройки</button>
           <button id="btn-recalc" class="btn" type="button">Пересчитать предпросмотр</button>
         </div>
-        <details class="hint-details"><summary>Как считается суточная норма</summary><p class="note">Формула: Миффлин–Сан Жеор × коэффициент активности; похудение — минус 15%, набор — плюс 10%; белок 1,4–1,6 г/кг, жиры 0,9 г/кг, углеводы — остаток. Для беременных, кормящих, подростков и при ИМТ ниже 18,5 дефицит не рассчитывается. Нормы витаминов и минералов — ориентир для взрослых (МР 2.3.1.2432-08, EFSA).</p></details>
+        <details class="hint-details"><summary>Как считается суточная норма</summary><p class="note">Формула: Миффлин–Сан Жеор × коэффициент активности; похудение — минус 5, 10 или 15% на выбор, набор — плюс 10%; белок 1,4–1,6 г/кг, жиры 0,9 г/кг, углеводы — остаток. Для беременных, кормящих, подростков и при ИМТ ниже 18,5 дефицит не рассчитывается. Нормы витаминов и минералов — ориентир для взрослых (МР 2.3.1.2432-08, EFSA).</p></details>
       </div>
 
       <div class="card" id="sync-card">

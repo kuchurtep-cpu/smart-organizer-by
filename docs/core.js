@@ -53,9 +53,12 @@
     { value: 1.725, label: 'Высокая — 6–7 тренировок в неделю' },
     { value: 1.9, label: 'Очень высокая — физический труд + спорт' }
   ];
+  /* Ключ 'lose' сохранён для обратной совместимости со старыми профилями (это −15%). */
   var GOALS = [
-    { value: 'lose', label: 'Похудение (−15% калорий)' },
     { value: 'maintain', label: 'Поддержание веса' },
+    { value: 'lose_5', label: 'Похудение −5% (мягкое)' },
+    { value: 'lose_10', label: 'Похудение −10% (умеренное)' },
+    { value: 'lose', label: 'Похудение −15% (активное)' },
     { value: 'gain', label: 'Набор массы (+10% калорий)' }
   ];
   var DEFAULT_PROFILE = {
@@ -133,10 +136,11 @@
       if (goal !== 'maintain') warnings.push('При беременности или грудном вскармливании дефицит калорий не рассчитывается — цель переключена на поддержание.');
       goal = 'maintain';
     }
-    if (goal === 'lose' && bmi < 18.5) { goal = 'maintain'; warnings.push('ИМТ ниже 18,5 — снижение веса не рекомендуется, цель переключена на поддержание.'); }
+    var isLose = goal === 'lose' || goal === 'lose_5' || goal === 'lose_10';
+    if (isLose && bmi < 18.5) { goal = 'maintain'; warnings.push('ИМТ ниже 18,5 — снижение веса не рекомендуется, цель переключена на поддержание.'); }
     var bmr = 10 * weight + 6.25 * height - 5 * age + (sex === 'female' ? -161 : 5);
     var tdee = bmr * act;
-    var delta = goal === 'lose' ? -0.15 : goal === 'gain' ? 0.10 : 0;
+    var delta = goal === 'lose_5' ? -0.05 : goal === 'lose_10' ? -0.10 : goal === 'lose' ? -0.15 : goal === 'gain' ? 0.10 : 0;
     if (age < 18) delta = 0;
     var kcalRaw = tdee * (1 + delta);
     var floor = sex === 'female' ? 1200 : 1500;

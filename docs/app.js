@@ -143,6 +143,14 @@
     });
   }
   function cap(s) { s = String(s || ''); return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+  /* Минималистичные inline SVG-иконки (20×20, stroke=currentColor) вместо эмодзи. */
+  var ICON_PATHS = {
+    flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+    card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>'
+  };
+  function svgIcon(name) {
+    return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICON_PATHS[name] || '') + '</svg>';
+  }
   function toast(msg, kind, ms, opts) {
     var box = $('#toasts'); if (!box) return;
     var el = document.createElement('div');
@@ -203,8 +211,9 @@
     var html = '';
     // 1. Калории и КБЖУ
     var pctK = norms.kcal > 0 ? t.kcal / norms.kcal * 100 : 0, leftK = norms.kcal - t.kcal;
-    html += '<div class="dash-card">';
-    html += '<div class="dash-title"><span>Калории / КБЖУ</span><span>🔥</span></div>';
+    // data-pct — реальный процент (не обрезанный до 100) для цвета кольца в redesign.js.
+    html += '<div class="dash-card" data-ring="kcal" data-pct="' + pctK.toFixed(1) + '">';
+    html += '<div class="dash-title"><span>Калории / КБЖУ</span><span>' + svgIcon('flame') + '</span></div>';
     html += '<div class="dash-big">' + Math.round(t.kcal) + ' <small>из ' + norms.kcal + ' ккал</small></div>';
     html += barHtml(pctK, 'bar--kcal');
     html += '<div class="dash-sub">' + (leftK >= 0 ? 'Осталось ' + Math.round(leftK) + ' ккал' : 'Выше нормы на ' + Math.round(-leftK) + ' ккал') + '</div>';
@@ -215,10 +224,11 @@
     html += '</div>';
 
     // 2. Бюджет дня
-    html += '<div class="dash-card">';
-    html += '<div class="dash-title"><span>Бюджет дня</span><span>💳</span></div>';
+    var pctB = limit > 0 ? spent / limit * 100 : 0;
+    html += '<div class="dash-card" data-ring="money" data-pct="' + pctB.toFixed(1) + '">';
+    html += '<div class="dash-title"><span>Бюджет дня</span><span>' + svgIcon('card') + '</span></div>';
     if (limit > 0) {
-      var pctB = spent / limit * 100, leftB = limit - spent;
+      var leftB = limit - spent;
       html += '<div class="dash-big">' + C.fmtBYN(spent) + ' <small>из ' + C.fmtBYN(limit) + '</small></div>';
       html += barHtml(pctB, 'bar--budget');
       html += '<div class="dash-sub">' + (leftB >= 0 ? 'Осталось ' + C.fmtBYN(leftB) : 'Перерасход ' + C.fmtBYN(-leftB)) + '</div>';

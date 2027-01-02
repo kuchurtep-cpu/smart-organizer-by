@@ -33,6 +33,35 @@ test('похудение −15% и белок 1,6 г/кг', () => {
   assert.equal(n.kcal, 2350); assert.equal(n.protein, 128); assert.equal(n.fat, 72);
   assert.equal(n.carbs, 298);
 });
+test('цели: поддержание, похудение −5% / −10% / −15%, набор', () => {
+  const vals = CORE.GOALS.map(g => g.value);
+  assert.deepEqual(vals, ['maintain', 'lose_5', 'lose_10', 'lose', 'gain']);
+  assert.equal(CORE.GOALS.find(g => g.value === 'maintain').label, 'Поддержание веса');
+  assert.equal(CORE.GOALS.find(g => g.value === 'lose_5').label, 'Похудение −5% (мягкое)');
+  assert.equal(CORE.GOALS.find(g => g.value === 'lose_10').label, 'Похудение −10% (умеренное)');
+  assert.equal(CORE.GOALS.find(g => g.value === 'lose').label, 'Похудение −15% (активное)');
+  const base = { sex: 'male', age: 30, height: 180, weight: 80, activity: 1.55 };
+  const m = CORE.calcNutrition(Object.assign({}, base, { goal: 'maintain' }));
+  const l5 = CORE.calcNutrition(Object.assign({}, base, { goal: 'lose_5' }));
+  const l10 = CORE.calcNutrition(Object.assign({}, base, { goal: 'lose_10' }));
+  const l15 = CORE.calcNutrition(Object.assign({}, base, { goal: 'lose' }));
+  assert.equal(m.kcal, 2760);
+  assert.equal(l5.kcal, 2620); assert.equal(l5.goalApplied, 'lose_5');
+  assert.equal(l5.protein, 128); assert.equal(l5.fat, 72); assert.equal(l5.carbs, 365);
+  assert.equal(l10.kcal, 2480); assert.equal(l10.goalApplied, 'lose_10');
+  assert.equal(l10.carbs, 330);
+  assert.equal(l15.kcal, 2350); assert.equal(l15.goalApplied, 'lose');
+  assert.ok(l5.kcal > l10.kcal && l10.kcal > l15.kcal && m.kcal > l5.kcal);
+});
+test('ИМТ < 18.5: дефицит −5% и −10% тоже отключается', () => {
+  for (const goal of ['lose_5', 'lose_10']) {
+    const n = CORE.calcNutrition({ sex: 'female', age: 22, height: 170, weight: 50, activity: 1.2, goal });
+    assert.ok(n.bmi < 18.5, goal + ': bmi=' + n.bmi);
+    assert.equal(n.goalApplied, 'maintain', goal);
+    assert.equal(n.kcal, n.tdee, goal);
+    assert.ok(n.warnings.some(w => w.indexOf('18,5') !== -1), goal);
+  }
+});
 test('беременность: дефицит отключается', () => {
   const n = CORE.calcNutrition({ sex: 'female', age: 28, height: 168, weight: 62, activity: 1.375, goal: 'lose', special: 'pregnant' });
   assert.equal(n.goalApplied, 'maintain'); assert.ok(n.warnings.length >= 1);
