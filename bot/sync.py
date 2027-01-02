@@ -690,7 +690,10 @@ class SyncService:
             if isinstance(incoming_profile, dict) and incoming_profile:
                 stored = await self.storage.get_profile(user_id)
                 incoming_hash = content_hash(incoming_profile)
-                if stored is None or stored["hash"] != incoming_hash:
+                base_prof = payload.get("base_profile_rev")
+                base_prof = int(base_prof) if isinstance(base_prof, (int, float)) else 0
+                # Устаревший или новый клиент (не видел текущий профиль) не затирает его.
+                if stored is None or (stored["hash"] != incoming_hash and base_prof >= stored["rev"]):
                     rev = await self.storage.bump_rev(user_id)
                     await self.storage.save_profile(user_id, canonical_json(incoming_profile),
                                                     incoming_hash, now_local, rev)

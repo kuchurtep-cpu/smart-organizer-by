@@ -130,14 +130,16 @@
     var special = p.special || 'none';
     var goal = p.goal || 'maintain';
     var warnings = [];
-    var bmi = round(weight / Math.pow(height / 100, 2), 1);
+    var bmiRaw = weight / Math.pow(height / 100, 2), bmi = round(bmiRaw, 1);
     if (age < 18) warnings.push('Расчёт предназначен для взрослых 18+. Подросткам нормы подбирает врач.');
     if (special !== 'none') {
       if (goal !== 'maintain') warnings.push('При беременности или грудном вскармливании дефицит калорий не рассчитывается — цель переключена на поддержание.');
       goal = 'maintain';
+      warnings.push('Норма не учитывает надбавку на беременность или грудное вскармливание — уточните калорийность у врача.');
     }
     var isLose = goal === 'lose' || goal === 'lose_5' || goal === 'lose_10';
-    if (isLose && bmi < 18.5) { goal = 'maintain'; warnings.push('ИМТ ниже 18,5 — снижение веса не рекомендуется, цель переключена на поддержание.'); }
+    if (isLose && age < 18) { goal = 'maintain'; isLose = false; }
+    if (isLose && bmiRaw < 18.5) { goal = 'maintain'; warnings.push('ИМТ ниже 18,5 — снижение веса не рекомендуется, цель переключена на поддержание.'); }
     var bmr = 10 * weight + 6.25 * height - 5 * age + (sex === 'female' ? -161 : 5);
     var tdee = bmr * act;
     var delta = goal === 'lose_5' ? -0.05 : goal === 'lose_10' ? -0.10 : goal === 'lose' ? -0.15 : goal === 'gain' ? 0.10 : 0;

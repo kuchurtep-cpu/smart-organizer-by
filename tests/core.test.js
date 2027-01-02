@@ -65,6 +65,30 @@ test('ИМТ < 18.5: дефицит −5% и −10% тоже отключает�
 test('беременность: дефицит отключается', () => {
   const n = CORE.calcNutrition({ sex: 'female', age: 28, height: 168, weight: 62, activity: 1.375, goal: 'lose', special: 'pregnant' });
   assert.equal(n.goalApplied, 'maintain'); assert.ok(n.warnings.length >= 1);
+  assert.ok(n.warnings.some(w => w.indexOf('надбавку') !== -1), 'предупреждение о неучтённой надбавке');
+});
+test('беременность/ГВ: дефицит отключается для всех вариантов похудения', () => {
+  for (const special of ['pregnant', 'lactating']) {
+    for (const goal of ['lose_5', 'lose_10', 'lose']) {
+      const n = CORE.calcNutrition({ sex: 'female', age: 28, height: 168, weight: 62, activity: 1.375, goal, special });
+      assert.equal(n.goalApplied, 'maintain', special + '/' + goal);
+    }
+  }
+});
+test('ИМТ 18,46 (округлённо 18,5): дефицит всё равно отключается', () => {
+  const n = CORE.calcNutrition({ sex: 'female', age: 22, height: 170, weight: 53.35, activity: 1.2, goal: 'lose_5' });
+  assert.equal(n.bmi, 18.5); // округлённый ИМТ показывает 18,5
+  assert.equal(n.goalApplied, 'maintain'); // но сравнение идёт по неокруглённому 18,46
+  assert.ok(n.warnings.some(w => w.indexOf('18,5') !== -1));
+});
+test('подросток: дефицит отключён для lose_5/lose_10/lose, белок как при поддержании', () => {
+  for (const goal of ['lose_5', 'lose_10', 'lose']) {
+    const n = CORE.calcNutrition({ sex: 'male', age: 16, height: 175, weight: 65, activity: 1.55, goal });
+    assert.equal(n.goalApplied, 'maintain', goal);
+    assert.equal(n.kcal, 2590, goal); // TDEE 2586,6 → без дефицита, округление до 10
+    assert.equal(n.protein, 91, goal); // 1,4 г/кг × 65 кг
+    assert.ok(n.warnings.some(w => w.indexOf('18+') !== -1), goal);
+  }
 });
 test('ИМТ < 18.5: похудение отключается', () => {
   const n = CORE.calcNutrition({ sex: 'female', age: 22, height: 170, weight: 50, activity: 1.2, goal: 'lose' });

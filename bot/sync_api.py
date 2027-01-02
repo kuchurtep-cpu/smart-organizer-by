@@ -20,9 +20,11 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import secrets
 import time
 from datetime import datetime
+from ipaddress import ip_address, ip_network
 from urllib.parse import parse_qsl
 
 from aiohttp import web
@@ -36,6 +38,71 @@ INIT_DATA_MAX_AGE_SECONDS = 3600
 AUTH_RATE_LIMIT_PER_MINUTE = 20
 
 
+def _trusted_networks(raw: str | None = None) -> list:
+    """Разбирает TRUSTED_PROXIES: IP-адреса и CIDR-подсети через запятую."""
+    src = os.getenv("TRUSTED_PROXIES", "") if raw is None else raw
+    nets = []
+    for part in src.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ip_network(part, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def resolve_client_ip(peer_host: str | None, x_forwarded_for: str | None,
+                      x_real_ip: str | None = None, trusted_raw: str | None = None) -> str:
+    """IP клиента для rate limit: заголовки прокси принимаем только от доверенных сетей.
+
+    Правила те же, что в backend/main.py: если непосредственный пир не входит в
+    TRUSTED_PROXIES, X-Forwarded-For/X-Real-IP игнорируются; иначе цепочка XFF
+    просматривается справа налево и берётся первый недоверенный адрес.
+    """
+    peer = (peer_host or "").strip() or "unknown"
+    try:
+        peer_norm = str(ip_address(peer))
+    except ValueError:
+        peer_norm = peer
+    nets = _trusted_networks(trusted_raw)
+    if not nets:
+        return peer_norm
+    try:
+        peer_ip = ip_address(peer)
+    except ValueError:
+        return peer_norm
+    if not any(peer_ip in net for net in nets):
+        return peer_norm
+    valid: list[str] = []
+    for candidate in reversed([c.strip() for c in (x_forwarded_for or "").split(",") if c.strip()]):
+        try:
+            ip = ip_address(candidate)
+        except ValueError:
+            continue
+        if not any(ip in net for net in nets):
+            return str(ip)
+        valid.append(str(ip))
+    if valid:
+        return valid[-1]
+    real = (x_real_ip or "").strip()
+    if real:
+        try:
+            return str(ip_address(real))
+        except ValueError:
+            pass
+    return peer_norm
+
+
+def client_ip(request: web.Request) -> str:
+    return resolve_client_ip(
+        request.remote,
+        request.headers.get("X-Forwarded-For"),
+        request.headers.get("X-Real-IP"),
+    )
+
+
 def verify_init_data(init_data: str, bot_token: str, max_age: int = INIT_DATA_MAX_AGE_SECONDS) -> int | None:
     """Проверка подписи Telegram.WebApp.initData. Возвращает user_id или None.
 
@@ -47,7 +114,7 @@ def verify_init_data(init_data: str, bot_token: str, max_age: int = INIT_DATA_MA
     if not isinstance(init_data, str) or not init_data.strip() or not bot_token:
         return None
     try:
-        pairs = parse_qsl(init_data, strict_parsing=False)
+        pairs = parse_qsl(init_data, strict_parsing=False, keep_blank_values=True)
     except ValueError:
         return None
     received_hash = None
@@ -168,8 +235,8 @@ def create_app(storage, cfg, sync_service: SyncService) -> web.Application:
             return await handler(request)
         except SyncError as e:
             return web.json_response({"ok": False, "error": e.message}, status=e.status)
-        except web.HTTPException:
-            raise  # штатные ответы aiohttp (413, 404, ...) не превращаем в 500
+        except web.HTTPException as e:
+            return e  # штатные ответы aiohttp (413, 404, ...) не превращаем в 500 и не теряем CORS-заголовки
         except Exception:
             log.exception("Внутренняя ошибка Sync API")
             return web.json_response({"ok": False, "error": "внутренняя ошибка сервера"}, status=500)
@@ -197,7 +264,7 @@ def create_app(storage, cfg, sync_service: SyncService) -> web.Application:
 
     async def auth_telegram(request: web.Request) -> web.Response:
         limiter: _RateLimiter = request.app["limiter"]
-        if not limiter.allow(request.remote or "ip"):
+        if not limiter.allow(client_ip(request)):
             raise SyncError("слишком много попыток входа, подождите минуту", 429)
         try:
             body = await request.json()
@@ -215,7 +282,7 @@ def create_app(storage, cfg, sync_service: SyncService) -> web.Application:
         return web.json_response({"ok": True, "token": token, "user_id": user_id})
 
     async def auth_pair(request: web.Request) -> web.Response:
-        ip = request.remote or "ip"
+        ip = client_ip(request)
         limiter: _RateLimiter = request.app["limiter"]
         if not limiter.allow(ip):
             raise SyncError("слишком много попыток входа, подождите минуту", 429)
@@ -227,7 +294,7 @@ def create_app(storage, cfg, sync_service: SyncService) -> web.Application:
             body = await request.json()
         except (json.JSONDecodeError, ValueError):
             raise SyncError("некорректный JSON", 400)
-        code = " ".join(str(body.get("code") or "").upper().split())
+        code = "".join(str(body.get("code") or "").upper().split())
         if len(code) != 6:
             fail_ip.allow(ip); fail_global.allow("all")
             raise SyncError("нужен 6-значный код из команды /link в боте", 400)

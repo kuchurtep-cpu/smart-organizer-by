@@ -30,6 +30,14 @@
     return s;
   }
 
+  /* Стираем старый общий токен из localStorage сразу, а не при первом сохранении. */
+  function purgeLegacyToken() {
+    try {
+      var s = JSON.parse(localStorage.getItem(LS_KEY));
+      if (s && s.settings && s.settings.tokenMigrated !== 1) { upgradeSettings(s.settings); localStorage.setItem(LS_KEY, JSON.stringify(s)); }
+    } catch (e) {}
+  }
+
   /* ================= Состояние ================= */
   function freshState() {
     return {
@@ -1907,6 +1915,47 @@
     renderAll();
   }
 
+  /* Черновики форм и несохранённый разбор переживают перезагрузку по кнопке «Обновить». */
+  var RELOAD_DRAFT_KEY = 'smartlife_reload_drafts';
+  var RELOAD_DRAFT_FIELDS = ['smart-input', 'task-title', 'task-time', 'shop-title', 'exp-amount', 'exp-title', 'weight-input'];
+  function saveDraftsForReload() {
+    try {
+      var fields = {};
+      RELOAD_DRAFT_FIELDS.forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el && el.value) fields[id] = el.value;
+      });
+      var draft = pending ? { data: pending.data, source: pending.source, model: pending.model, rawText: pending.rawText } : null;
+      if (!Object.keys(fields).length && !draft) return;
+      sessionStorage.setItem(RELOAD_DRAFT_KEY, JSON.stringify({ fields: fields, pending: draft }));
+    } catch (e) {}
+  }
+  function restoreDraftsAfterReload() {
+    try {
+      var raw = sessionStorage.getItem(RELOAD_DRAFT_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(RELOAD_DRAFT_KEY);
+      var saved = JSON.parse(raw);
+      if (!saved || typeof saved !== 'object') return;
+      if (saved.fields && typeof saved.fields === 'object') {
+        Object.keys(saved.fields).forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el && typeof saved.fields[id] === 'string') el.value = saved.fields[id];
+        });
+      }
+      if (saved.pending && saved.pending.data && typeof saved.pending.data === 'object') {
+        pending = {
+          data: saved.pending.data,
+          source: saved.pending.source === 'ai' ? 'ai' : 'local',
+          model: String(saved.pending.model || ''),
+          rawText: String(saved.pending.rawText || '')
+        };
+        var hint = $('#smart-hint');
+        if (hint) { hint.classList.remove('is-error'); hint.textContent = 'Черновик восстановлен после обновления. Проверьте и нажмите «Записать».'; }
+      }
+    } catch (e) {}
+  }
+
   /* Обновление PWA: когда новый Service Worker берёт управление, показываем
    * баннер «Доступна новая версия — Обновить» вместо молчаливой подмены файлов. */
   function initSW() {
@@ -1923,7 +1972,7 @@
       txt.textContent = 'Доступна новая версия приложения.';
       var btn = document.createElement('button');
       btn.type = 'button'; btn.className = 'sw-update__btn'; btn.textContent = 'Обновить';
-      btn.addEventListener('click', function () { location.reload(); });
+      btn.addEventListener('click', function () { saveDraftsForReload(); location.reload(); });
       var later = document.createElement('button');
       later.type = 'button'; later.className = 'sw-update__later'; later.textContent = 'Позже';
       later.addEventListener('click', function () { if (box.parentNode) box.parentNode.removeChild(box); });
@@ -1954,6 +2003,7 @@
   }
 
   function init() {
+    purgeLegacyToken();
     state = loadState();
     ui = { tab: 'today', foodDate: todayKey(), finMonth: C.monthKey(new Date()) };
     buildStaticOptions();
@@ -1961,6 +2011,7 @@
     bindEvents();
     initInstall();
     renderAll();
+    restoreDraftsAfterReload();
     renderPreview();
     updateNotifyBtn();
     updateToBotBtn();

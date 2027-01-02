@@ -264,6 +264,19 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(r.status_code, 413)
         self.assertEqual(r.json()["error"], "payload_too_large")
 
+    def test_token_checked_before_reading_huge_body(self):
+        # Без токена большой multipart отклоняется 401 ещё до разбора тела (_GuardPost).
+        os.environ["API_TOKEN"] = "secret123"
+        try:
+            big = b"x" * (11 * 1024 * 1024)
+            r = self.client.post("/transcribe", files={"file": ("voice.ogg", big, "audio/ogg")})
+            self.assertEqual(r.status_code, 401)
+            r2 = self.client.post("/transcribe", files={"file": ("voice.ogg", big, "audio/ogg")},
+                                  headers={"Authorization": "Bearer secret123"})
+            self.assertEqual(r2.status_code, 413)
+        finally:
+            os.environ["API_TOKEN"] = ""
+
     def test_rate_limit(self):
         main._RATE_LIMIT = 2
         codes = [self.client.post("/parse", json={"text": "тест"}).status_code for _ in range(3)]
@@ -319,6 +332,23 @@ class TranscribeTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json(), {"ok": True, "text": "купил молоко в евроопте"})
         self.assertEqual(seen, {"data": b"OggS-audio", "filename": "voice.ogg"})
+
+    def test_transcribe_busy_when_queue_full_503(self):
+        class Busy:
+            def locked(self):
+                return True
+
+        orig = main._HEAVY
+        main._HEAVY = Busy()
+        try:
+            r = self.client.post("/transcribe", files={"file": ("voice.ogg", b"OggS-audio", "audio/ogg")})
+            self.assertEqual(r.status_code, 503)
+            body = r.json()
+            self.assertEqual(body["error"], "busy")
+            self.assertTrue(body["fallback"])
+            self.assertEqual(r.headers.get("Retry-After"), "10")
+        finally:
+            main._HEAVY = orig
 
     def test_transcribe_not_configured_503(self):
         os.environ["WHISPER_MODEL"] = ""
@@ -793,6 +823,40 @@ class ReceiptApiTests(unittest.TestCase):
         big = b"x" * (10 * 1024 * 1024 + 1)
         r = self.client.post("/parse-receipt", files={"file": ("receipt.jpg", big, "image/jpeg")})
         self.assertEqual(r.status_code, 413)
+
+    def test_parse_receipt_busy_when_queue_full_503(self):
+        class Busy:
+            def locked(self):
+                return True
+
+        self._mock()
+        orig = main._HEAVY
+        main._HEAVY = Busy()
+        try:
+            r = self.client.post("/parse-receipt", files={"file": ("receipt.jpg", b"\xff\xd8\xff\xe0jpeg", "image/jpeg")})
+            self.assertEqual(r.status_code, 503)
+            body = r.json()
+            self.assertEqual(body["error"], "busy")
+            self.assertTrue(body["fallback"])
+            self.assertEqual(r.headers.get("Retry-After"), "10")
+        finally:
+            main._HEAVY = orig
+
+    def test_parse_receipt_rejects_pixel_bomb_413(self):
+        import struct
+        import zlib
+
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+        # Валидный заголовок PNG 8000×8000 (64 Мп > лимита 50 Мп), без тяжёлых пиксельных данных.
+        png = (b"\x89PNG\r\n\x1a\n"
+               + chunk(b"IHDR", struct.pack(">IIBBBBB", 8000, 8000, 8, 2, 0, 0, 0))
+               + chunk(b"IEND", b""))
+        self._mock()
+        r = self.client.post("/parse-receipt", files={"file": ("bomb.png", png, "image/png")})
+        self.assertEqual(r.status_code, 413)
+        self.assertIn("разрешение", r.json()["detail"])
 
     def test_parse_receipt_rejects_wrong_signature(self):
         called = []

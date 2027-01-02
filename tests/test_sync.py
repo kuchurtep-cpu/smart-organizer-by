@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from storage import Storage  # noqa: E402
 from sync import SyncService, SyncError, content_hash  # noqa: E402
-from sync_api import verify_init_data, make_pair_code  # noqa: E402
+from sync_api import verify_init_data, make_pair_code, resolve_client_ip  # noqa: E402
 from shared.products import norm as norm_name  # noqa: E402
 
 TZ = ZoneInfo("Europe/Minsk")
@@ -249,6 +249,33 @@ class TestAuthLayer(SyncBase):
     def test_init_data_empty(self):
         self.assertIsNone(verify_init_data("", BOT_TOKEN))
         self.assertIsNone(verify_init_data("user=%7B%7D", BOT_TOKEN))
+
+    def test_init_data_keeps_blank_fields_in_signature(self):
+        # Telegram может присылать пустые поля (start_param=) — они входят в check_string.
+        fields = {
+            "auth_date": str(int(time.time())),
+            "query_id": "AAH_blank",
+            "start_param": "",
+            "user": json.dumps({"id": 42}, ensure_ascii=False),
+        }
+        items = sorted(fields.items())
+        check = "\n".join(f"{k}={v}" for k, v in items)
+        secret = hmac.new(b"WebAppInitData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        digest = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        data = "&".join([f"{k}={quote(v, safe='')}" for k, v in items] + [f"hash={digest}"])
+        self.assertEqual(verify_init_data(data, BOT_TOKEN), 42)
+
+    def test_resolve_client_ip_respects_trusted_proxies(self):
+        # Без доверенных прокси заголовки игнорируются.
+        self.assertEqual(resolve_client_ip("203.0.113.5", "1.2.3.4", "1.2.3.4", ""), "203.0.113.5")
+        # Пир не входит в доверенные сети — заголовки игнорируются.
+        self.assertEqual(resolve_client_ip("203.0.113.5", "1.2.3.4", None, "127.0.0.1,10.0.0.0/8"), "203.0.113.5")
+        # Пир — доверенный прокси: берём первый недоверенный адрес справа.
+        trusted = "127.0.0.1,10.0.0.0/8"
+        self.assertEqual(resolve_client_ip("127.0.0.1", "1.2.3.4, 198.51.100.7, 10.0.0.5", None, trusted), "198.51.100.7")
+        self.assertEqual(resolve_client_ip("127.0.0.1", "10.0.0.5, 10.0.0.6", None, trusted), "10.0.0.5")
+        self.assertEqual(resolve_client_ip("127.0.0.1", None, "198.51.100.9", trusted), "198.51.100.9")
+        self.assertEqual(resolve_client_ip("127.0.0.1", "мусор", None, "не-ip, 127.0.0.1"), "127.0.0.1")
 
     def test_pair_code_one_time(self):
         async def go():
@@ -680,10 +707,12 @@ class TestSyncApiHttp(SyncBase):
             token = "http-test-token-large-body"
             await self.storage.create_session(self.USER, token, "test", now_local())
             async with TestClient(TestServer(app)) as client:
-                headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+                headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                           "Origin": "https://example.test"}
                 # Больше 5 МБ: aiohttp отвечает 413, errors_mw не должен подменять его на 500
                 r = await client.post("/sync", data=b"x" * (5 * 1024 * 1024 + 1024), headers=headers)
                 self.assertEqual(r.status, 413)
+                self.assertEqual(r.headers.get("Access-Control-Allow-Origin"), "https://example.test")
                 # Большой, но допустимый снимок (~4 МБ) обрабатывается штатно
                 body = b'{"base_rev": null, "pad": "' + b"x" * (4 * 1024 * 1024) + b'"}'
                 r2 = await client.post("/sync", data=body, headers=headers)
@@ -705,6 +734,20 @@ class TestSyncApiHttp(SyncBase):
                 r = await client.post("/auth/pair", json={"code": "ZZZZZZ"})
                 self.assertEqual(r.status, 429)
                 self.assertIn("неудачных", (await r.json())["error"])
+        run(go())
+
+    def test_pair_code_with_spaces(self):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        async def go():
+            app = self._app(limiter=1000, pair_fail_ip=1000, pair_fail_global=1000)
+            await self.storage.create_pair_code(self.USER, "ABCDEF", now_local(), ttl_min=10)
+            async with TestClient(TestServer(app)) as client:
+                r = await client.post("/auth/pair", json={"code": "abc def"})
+                self.assertEqual(r.status, 200)
+                body = await r.json()
+                self.assertTrue(body["ok"])
+                self.assertEqual(body["user_id"], self.USER)
         run(go())
 
     def test_pair_fail_limit_global(self):
@@ -743,6 +786,34 @@ class TestRateLimiter(unittest.TestCase):
             self.assertTrue(lim.allow(f"10.0.{i // 250}.{i % 250}"))
         self.assertNotIn("old-ip", lim.hits)
         self.assertLessEqual(len(lim.hits), 4096)
+
+
+class TestProfileNotOverwritten(SyncBase):
+    def test_new_device_does_not_overwrite_profile(self):
+        run(self.svc.sync(111, {"base_rev": None, "base_profile_rev": 0, "profile": {"goal": "lose_5"}}))
+        res = run(self.svc.sync(111, {"base_rev": None, "base_profile_rev": 0, "profile": {"goal": "maintain"}}))
+        self.assertEqual(res["profile"]["data"]["goal"], "lose_5")
+
+    def test_edit_from_device_with_current_profile_rev_is_applied(self):
+        r1 = run(self.svc.sync(111, {"base_rev": None, "base_profile_rev": 0, "profile": {"goal": "lose_5"}}))
+        rev = r1["profile"]["rev"]
+        run(self.svc.sync(111, {"base_rev": r1["rev"], "base_profile_rev": rev, "profile": {"goal": "maintain"}}))
+        snap = run(self.svc.sync(111, {"base_rev": None}))
+        self.assertEqual(snap["profile"]["data"]["goal"], "maintain")
+
+    def test_stale_profile_edit_is_rejected_but_newer_wins(self):
+        r1 = run(self.svc.sync(111, {"base_rev": None, "base_profile_rev": 0, "profile": {"goal": "lose_5"}}))
+        rev1 = r1["profile"]["rev"]
+        # Устройство B уже получило профиль rev1 и правит его — правка принимается.
+        r2 = run(self.svc.sync(111, {"base_rev": r1["rev"], "base_profile_rev": rev1,
+                                     "profile": {"goal": "maintain"}}))
+        rev2 = r2["profile_rev"]
+        self.assertGreater(rev2, rev1)
+        # Устройство A со старым base_profile_rev=rev1 не может затереть более свежую правку B.
+        r3 = run(self.svc.sync(111, {"base_rev": r2["rev"], "base_profile_rev": rev1,
+                                     "profile": {"goal": "gain"}}))
+        self.assertEqual(r3["profile"]["data"]["goal"], "maintain")
+        self.assertEqual(r3["profile"]["rev"], rev2)
 
 
 if __name__ == "__main__":

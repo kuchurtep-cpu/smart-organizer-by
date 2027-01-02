@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import hmac
+import io
 import logging
 import os
 import time
@@ -25,6 +26,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from PIL import Image
 from pydantic import BaseModel, Field
 
 from ai_parser import (
@@ -43,6 +45,7 @@ log = logging.getLogger("smartlife.backend")
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 МБ на аудио/изображение
 MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + 1024 * 1024  # запас на multipart-заголовки/границы
+MAX_IMAGE_PIXELS = 50_000_000
 MAX_JSON_BYTES = 64 * 1024  # JSON-запросы (/parse) маленькие
 
 load_dotenv()
@@ -68,6 +71,42 @@ async def _limit_body_size(request: Request, call_next):
             if path in ("/transcribe", "/parse-receipt") and size > MAX_REQUEST_BYTES:
                 return JSONResponse(status_code=413, content={"ok": False, "error": "payload_too_large", "fallback": True, "detail": "Файл больше 10 МБ"})
     return await call_next(request)
+
+class _GuardPost:
+    """Токен и фактический размер тела проверяются ДО разбора multipart/JSON."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST":
+            return await self.app(scope, receive, send)
+        token = os.getenv("API_TOKEN", "").strip()
+        auth = dict(scope["headers"]).get(b"authorization", b"")
+        if token and not hmac.compare_digest(auth, f"Bearer {token}".encode()):
+            resp = JSONResponse(status_code=401, content={"detail": "Неверный или отсутствующий токен API"})
+            return await resp(scope, receive, send)
+        limit = MAX_JSON_BYTES if scope["path"] == "/parse" else MAX_REQUEST_BYTES
+        seen, over = 0, False
+
+        async def limited():
+            nonlocal seen, over
+            message = await receive()
+            seen += len(message.get("body", b""))
+            if seen > limit:
+                over = True
+                raise ValueError("body too large")  # обрывает чтение тела
+            return message
+
+        async def guarded_send(message):
+            if over and message["type"] == "http.response.start":
+                message = {**message, "status": 413}
+            await send(message)
+
+        await self.app(scope, limited, guarded_send)
+
+
+app.add_middleware(_GuardPost)  # до CORS, чтобы CORS остался внешним слоем
 
 _origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
@@ -221,6 +260,16 @@ async def _read_upload(file: UploadFile, allowed_extensions: set[str], kind: str
         raise HTTPException(status_code=422, detail=f"Пустой {kind}-файл")
     if not _sniff_ok(ext, data):
         raise HTTPException(status_code=422, detail=f"Содержимое {kind}-файла не соответствует формату {ext}")
+    if allowed_extensions is ALLOWED_IMAGE_EXTENSIONS:
+        try:
+            with Image.open(io.BytesIO(data)) as im:  # читает только заголовок
+                too_big = im.width * im.height > MAX_IMAGE_PIXELS
+        except Image.DecompressionBombError:
+            too_big = True
+        except Exception:
+            too_big = False  # битый файл отклонит OCR
+        if too_big:
+            raise HTTPException(status_code=413, detail="Слишком большое разрешение изображения")
     return data, filename
 
 
@@ -273,6 +322,10 @@ async def transcribe_endpoint(
     limited = _rate_limited(req)
     if limited is not None:
         return limited
+    # Не держим загруженные файлы в памяти, пока заняты все слоты Whisper/OCR.
+    if _HEAVY.locked():
+        return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                            content={"ok": False, "error": "busy", "fallback": True})
     data, filename = await _read_upload(file, ALLOWED_AUDIO_EXTENSIONS, "аудио")
     if len(data) > MAX_AUDIO_BYTES:  # страховка, если лимиты разойдутся
         raise HTTPException(status_code=413, detail="Аудио больше 10 МБ")
@@ -310,6 +363,10 @@ async def parse_receipt_endpoint(
     limited = _rate_limited(req)
     if limited is not None:
         return limited
+    # Как и для /transcribe: при занятой очереди отвечаем сразу, не читая файл в память.
+    if _HEAVY.locked():
+        return JSONResponse(status_code=503, headers={"Retry-After": "10"},
+                            content={"ok": False, "error": "busy", "fallback": True})
     data, _filename = await _read_upload(file, ALLOWED_IMAGE_EXTENSIONS, "изображение")
     if now is not None and len(now.strip()) > 40:
         raise HTTPException(status_code=422, detail="Слишком длинное поле now")

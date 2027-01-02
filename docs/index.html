@@ -5,7 +5,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="description" content="Умный день — бесплатный органайзер: дела и напоминания, список покупок, бюджет в BYN и дневник питания КБЖУ с витаминами. Работает офлайн, ИИ-помощник подключается по желанию.">
-  <meta name="theme-color" content="#0f766e">
+  <meta name="theme-color" content="#3b47c9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1020" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -38,7 +39,7 @@
   </header>
 
   <main id="main" class="wrap">
-    <section class="hero" aria-labelledby="hero-title">
+    <section class="hero" role="dialog" aria-modal="true" aria-labelledby="hero-title">
       <h1 id="hero-title" class="sr-only">Что записать?</h1>
       <form id="smart-form" class="smart-form" autocomplete="off">
         <input id="smart-input" type="text" maxlength="500" placeholder="Купил молоко за 2.50, съел 2 яйца или напомни в 18:30…" aria-label="Умный ввод" enterkeyhint="send">

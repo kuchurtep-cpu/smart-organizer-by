@@ -9,7 +9,6 @@ body{padding-bottom:calc(var(--nav-h) + 96px + env(safe-area-inset-bottom))}
 input,select,textarea{font-size:16px}          /* iOS не зумит поле при фокусе */
 button,.tab,.chip{min-height:44px;touch-action:manipulation}
 .card,.dash-card{border:0;border-radius:var(--radius);box-shadow:none}
-.hint-details{display:none}
 #main{display:flex;flex-direction:column}
 #dashboard{order:-2;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 #today-tasks{order:-1;margin-top:10px}
@@ -69,3 +68,22 @@ body:not([data-view="today"]) :is(#dashboard,#today-tasks){display:none}
   .preview .preview-rows div{border-bottom-color:var(--line)}
   .preview-head b{color:var(--brand-ink)}
 }
+
+/* --- исправления аудита --- */
+/* Маленькие контролы: вид прежний, зона нажатия 44px */
+.check,.x-btn,.link-btn,.icon-btn{min-height:0;position:relative}
+:is(.check,.x-btn,.link-btn,.icon-btn)::after{content:"";position:absolute;top:50%;left:50%;width:100%;min-width:44px;height:44px;transform:translate(-50%,-50%)}
+/* Шторка: не наследовать белый текст старого .hero, не уезжать под клавиатуру */
+.hero{color:var(--text);box-shadow:0 -12px 32px #0003;max-height:80vh;max-height:min(80dvh,calc(var(--vvh,100dvh) - 8px))}
+.hero .hint-line.is-error{color:var(--danger)}
+.hero #btn-mic{background:var(--card-2);color:var(--text);border:1px solid var(--line)}
+.hero #btn-mic.is-rec{background:var(--danger);color:#fff}
+.primary-btn{background:var(--brand);color:var(--card);box-shadow:none}
+.ai-note{align-self:flex-start;margin-bottom:10px;font-size:13px}
+/* Тосты и баннер обновления — выше навигации и FAB */
+.toasts,.sw-update{bottom:calc(var(--nav-h) + 88px + env(safe-area-inset-bottom))}
+.sheet-open .toasts{top:calc(56px + env(safe-area-inset-top));bottom:auto}
+body.sheet-open{overflow:hidden}
+body[data-view="settings"] .fab{display:none}
+.hero .smart-form{border:0}
+.hero #smart-input:focus{box-shadow:0 0 0 2px var(--brand)}

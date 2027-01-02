@@ -41,7 +41,7 @@ button { cursor: pointer; }
 .topbar { position: sticky; top: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
 .topbar-in { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; }
 .brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; }
-.brand-mark { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(140deg, var(--brand), #0d9488 60%, #065f46); color: #fff; font-weight: 800; font-size: 1.05rem; box-shadow: 0 6px 16px rgba(15, 118, 110, .35); }
+.brand-mark { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; background: linear-gradient(140deg, #3b47c9, #5b66e0 60%, #2e39a8); color: #fff; font-weight: 800; font-size: 1.05rem; box-shadow: 0 6px 16px rgba(59, 71, 201, .35); }
 .brand b { display: block; font-size: 1.02rem; line-height: 1.1; white-space: nowrap; }
 .brand small { display: block; font-size: .62rem; letter-spacing: .14em; color: var(--muted); font-weight: 700; margin-top: 2px; }
 .top-right { display: flex; align-items: center; gap: 8px; flex: none; }

@@ -9,17 +9,45 @@
     b.textContent = text; b.setAttribute('aria-label', label); return body.appendChild(b);
   }
   var scrim = el('scrim', '', 'Закрыть'), fab = el('fab', '+', 'Быстрая запись');
-  function toggle(open) {
+  fab.setAttribute('aria-haspopup', 'dialog');
+  function toggle(open, focus) {
+    var was = body.classList.contains('sheet-open');
     body.classList.toggle('sheet-open', open); scrim.hidden = !open; fab.hidden = open;
-    if (open) { try { input.focus(); } catch (e) {} } else { try { input.blur(); } catch (e) {} }
+    fab.setAttribute('aria-expanded', open ? 'true' : 'false');
+    try {
+      if (open && focus !== false) input.focus({ preventScroll: true });
+      else { input.blur(); if (was && !open) fab.focus({ preventScroll: true }); }
+    } catch (e) {}
   }
   fab.onclick = function () { toggle(true); };
   scrim.onclick = function () { toggle(false); };
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') toggle(false); });
-  toggle(false);
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var modal = $('#modal'); if (modal && !modal.hidden) return; // модалка главнее шторки
+    if (body.classList.contains('sheet-open')) toggle(false);
+  });
+  /* Tab не должен уводить фокус на страницу под шторкой. */
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Tab' || !body.classList.contains('sheet-open')) return;
+    var nodes = hero.querySelectorAll('input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])');
+    var list = [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (!nodes[i].disabled && nodes[i].getClientRects().length) list.push(nodes[i]);
+    }
+    if (!list.length) return;
+    var first = list[0], last = list[list.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !hero.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !hero.contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  });
   var had = !preview.hidden;
+  toggle(had, false);                                       // шторка могла открыться до редизайна (восстановленный черновик)
   new MutationObserver(function () {
-    var now = !preview.hidden; if (now !== had) { had = now; toggle(now); }
+    var now = !preview.hidden; if (now === had) return; had = now;
+    if (now) toggle(true, false);                           // черновик: клавиатуру прячем
+    else if (!$('#smart-hint.is-error')) toggle(false);     // ошибку разбора не прячем
   }).observe(preview, { attributes: true, attributeFilter: ['hidden'] });
   function view() { var t = tabs.querySelector('.is-active'); body.dataset.view = t ? t.dataset.tab : 'today'; }
   new MutationObserver(view).observe(tabs, { subtree: true, attributes: true, attributeFilter: ['class'] }); view();
@@ -66,7 +94,19 @@
   }
   rings();
   var vv = window.visualViewport;
-  if (vv) vv.addEventListener('resize', function () {
+  function fit() {
     hero.style.setProperty('--kb', Math.max(0, window.innerHeight - vv.height - vv.offsetTop) + 'px');
-  });
+    hero.style.setProperty('--vvh', vv.height + 'px');
+  }
+  if (vv) { vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit); fit(); }
+  /* Статус «нужен токен» на телефоне (в шапке он скрыт) */
+  var ai = $('#ai-status');
+  if (ai) {
+    var note = el('link-btn ai-note', '', 'Настроить ИИ');
+    note.removeAttribute('aria-label'); note.dataset.action = 'goto'; note.dataset.tab = 'settings';
+    hero.insertBefore(note, hero.firstChild);
+    note.addEventListener('click', function () { toggle(false); });
+    var syncAi = function () { note.hidden = !ai.classList.contains('status--warn'); note.textContent = ai.textContent.trim() + ' · настроить'; };
+    new MutationObserver(syncAi).observe(ai, { attributes: true, childList: true, subtree: true }); syncAi();
+  }
 })();
